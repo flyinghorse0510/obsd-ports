@@ -104,8 +104,17 @@ def inject_openssl_for_wasm(
     base OpenBSD libc/libssl/libcrypto symbols undefined until final guest merge (never
     pulling a duplicate private copy of `libc`/`_static_tls_align` into `llama.o`).
     """
-    wasm_dir = obsd_root / f"build/wasm-{ver}"
-    inc_dir = wasm_dir / f"include-root-{ver}"
+    pal = os.environ.get("COMPAT_PAL", "emscripten").strip() or "emscripten"
+    if pal == "darwin":
+        ports_root = pathlib.Path(os.environ["OBSD_PORTS_ROOT"])
+        if str(ports_root / "sdk/lib") not in sys.path:
+            sys.path.insert(0, str(ports_root / "sdk/lib"))
+        import obsd_toolchain as ot  # type: ignore
+
+        inc_dir = ot.DarwinToolchain().include_root
+    else:
+        wasm_dir = obsd_root / f"build/wasm-{ver}"
+        inc_dir = wasm_dir / f"include-root-{ver}"
     stub_dir = wrkbuild / "_obsd_ssl_stub"
     stub_dir.mkdir(parents=True, exist_ok=True)
     ssl_stub = stub_dir / "libssl.a"

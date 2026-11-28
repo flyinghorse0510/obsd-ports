@@ -52,8 +52,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 import urllib.parse
+import zipfile
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 SDK_RUST_DIR = pathlib.Path(__file__).resolve().parent
@@ -87,31 +87,34 @@ MATRIX_RUST_TARGETS: Dict[Tuple[str, str], Dict[str, Any]] = {
         "notes": "WASI preview2 headless emulate seam (wasm64-wasi relocatable closure seam)",
     },
     ("emulate", "darwin"): {
-        "status": "seam",
-        "kind": "builtin",
+        "status": "active",
+        "kind": "custom_json",
         "target_name": "aarch64-apple-ios-sim",
+        "target_spec_rel": "sdk/rust/aarch64-apple-ios-sim.json",
         "cargo_env_suffix": "aarch64_apple_ios_sim",
         "cargo_upper_suffix": "AARCH64_APPLE_IOS_SIM",
-        "needs_build_std": False,
+        "needs_build_std": True,
         "jit_free": True,
-        "notes": "iOS/iPadOS & Darwin arm64 strict W^X zero-JIT Mach-O emulate seam (COMPAT_SDK=iphonesimulator|iphoneos|macosx)",
+        "notes": "iOS/iPadOS & Darwin arm64 strict W^X zero-JIT Mach-O banked emulate guest (COMPAT_SDK=iphonesimulator|iphoneos|macosx)",
     },
     ("translate", "darwin"): {
-        "status": "seam",
-        "kind": "builtin",
+        "status": "active",
+        "kind": "custom_json",
         "target_name": "aarch64-apple-darwin",
-        "cargo_env_suffix": "aarch64_apple_darwin",
-        "cargo_upper_suffix": "AARCH64_APPLE_DARWIN",
-        "needs_build_std": False,
+        "cargo_target_dir_name": "aarch64-openbsd-darwin",
+        "target_spec_rel": "sdk/rust/aarch64-openbsd-darwin.json",
+        "cargo_env_suffix": "aarch64_openbsd_darwin",
+        "cargo_upper_suffix": "AARCH64_OPENBSD_DARWIN",
+        "needs_build_std": True,
         "jit_free": True,
-        "notes": "macOS arm64 standalone Mach-O translate boundary seam (COMPAT_SDK=macosx)",
+        "notes": "macOS arm64 standalone & bundle Mach-O OpenBSD translate guest (COMPAT_SDK=macosx)",
     },
     ("translate", "linux"): {
         "status": "seam",
         "kind": "builtin",
         "target_name": "aarch64-unknown-linux-gnu",
         "cargo_env_suffix": "aarch64_unknown_linux_gnu",
-        "cargo_upper_suffix": "AARCH64_UNKNOWN_LINUX_GNU",
+        "cargo_upper_suffix": "aarch64_unknown_linux_gnu".upper(),
         "needs_build_std": False,
         "jit_free": True,
         "notes": "Linux aarch64 ELF64 standalone translate boundary seam",
@@ -122,6 +125,7 @@ DROPPED_RUST_LIBS: Set[str] = {
     "compiler_rt",
     "execinfo",
     "unwind",
+    "c++abi",
     "gcc",
     "gcc_s",
     "gcc_eh",
@@ -204,13 +208,25 @@ def resolve_rust_matrix_target(
             if resolved_sdk != "macosx":
                 die(f"Darwin translate supports only COMPAT_SDK=macosx (got {resolved_sdk!r})")
             target_triple = "aarch64-apple-darwin"
+            cargo_stem = "aarch64-openbsd-darwin"
+            spec_rel = "sdk/rust/aarch64-openbsd-darwin.json"
+            llvm_target = "arm64-apple-macosx14.0.0"
         else:
             if resolved_sdk == "iphoneos":
                 target_triple = "aarch64-apple-ios"
+                cargo_stem = target_triple
+                spec_rel = "sdk/rust/aarch64-apple-ios.json"
+                llvm_target = "arm64-apple-ios17.0.0"
             elif resolved_sdk == "iphonesimulator":
                 target_triple = "aarch64-apple-ios-sim"
+                cargo_stem = target_triple
+                spec_rel = "sdk/rust/aarch64-apple-ios-sim.json"
+                llvm_target = "arm64-apple-ios17.0.0-simulator"
             elif resolved_sdk == "macosx":
                 target_triple = "aarch64-apple-darwin"
+                cargo_stem = "aarch64-openbsd-darwin"
+                spec_rel = "sdk/rust/aarch64-openbsd-darwin.json"
+                llvm_target = "arm64-apple-macosx14.0.0"
             else:
                 die(
                     "Darwin emulate supports COMPAT_SDK=iphonesimulator|iphoneos|macosx "
@@ -218,8 +234,11 @@ def resolve_rust_matrix_target(
                 )
         out["sdk"] = resolved_sdk
         out["target_name"] = target_triple
-        out["cargo_env_suffix"] = target_triple.replace("-", "_")
-        out["cargo_upper_suffix"] = target_triple.replace("-", "_").upper()
+        out["cargo_target_dir_name"] = cargo_stem
+        out["target_spec_rel"] = spec_rel
+        out["llvm_target"] = llvm_target
+        out["cargo_env_suffix"] = cargo_stem.replace("-", "_")
+        out["cargo_upper_suffix"] = cargo_stem.replace("-", "_").upper()
     if out["kind"] == "custom_json":
         spec_path = (REPO_ROOT / out["target_spec_rel"]).resolve()
         if not spec_path.is_file():
@@ -369,6 +388,92 @@ def ensure_host_rust(cache_sdk: pathlib.Path) -> Dict[str, Any]:
         return ready
 
 
+PROTOC_BOOTSTRAP_VERSION = "29.3"
+
+
+def ensure_host_protoc(cache_sdk: pathlib.Path) -> Optional[Tuple[pathlib.Path, Optional[pathlib.Path]]]:
+    """
+    Resolve host `protoc` from `$PROTOC` / `$PATH`, or idempotently bootstrap a
+    hermetic `protoc` binary + well-known `.proto` includes into `.cache/sdk/`
+    so `prost-build` / `tonic-prost-build` crates (e.g. `devel/forgecode`) build
+    offline without requiring global host package installation.
+    """
+    env_protoc = os.environ.get("PROTOC", "").strip()
+    if env_protoc and pathlib.Path(env_protoc).is_file():
+        env_inc = os.environ.get("PROTOC_INCLUDE", "").strip()
+        inc_p = pathlib.Path(env_inc).resolve() if env_inc and pathlib.Path(env_inc).is_dir() else None
+        return pathlib.Path(env_protoc).resolve(), inc_p
+
+    which_protoc = shutil.which("protoc")
+    if which_protoc:
+        wp = pathlib.Path(which_protoc).resolve()
+        cand_inc = wp.parent.parent / "include"
+        return wp, (cand_inc if (cand_inc / "google/protobuf").is_dir() else None)
+
+    mach = (platform.machine() or "").lower()
+    if sys.platform == "darwin":
+        arch_tag = "aarch_64" if mach in ("arm64", "aarch64") else "x86_64"
+        plat_tag = f"osx-{arch_tag}"
+    elif sys.platform.startswith("linux"):
+        arch_tag = "aarch_64" if mach in ("arm64", "aarch64") else "x86_64"
+        plat_tag = f"linux-{arch_tag}"
+    else:
+        return None
+
+    protoc_dir = cache_sdk / f"host-protoc-{PROTOC_BOOTSTRAP_VERSION}-{plat_tag}"
+    protoc_bin = protoc_dir / "bin/protoc"
+    protoc_inc = protoc_dir / "include"
+    if protoc_bin.is_file():
+        return protoc_bin, (protoc_inc if protoc_inc.is_dir() else None)
+
+    lock_path = cache_sdk / "host-protoc.lock"
+    with lock_path.open("w") as lock_fp:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
+        if protoc_bin.is_file():
+            return protoc_bin, (protoc_inc if protoc_inc.is_dir() else None)
+
+        zip_name = f"protoc-{PROTOC_BOOTSTRAP_VERSION}-{plat_tag}.zip"
+        url = f"https://github.com/protocolbuffers/protobuf/releases/download/v{PROTOC_BOOTSTRAP_VERSION}/{zip_name}"
+        print(f"  [obsd-rust] bootstrapping hermetic protoc {PROTOC_BOOTSTRAP_VERSION} -> {protoc_dir}...", file=sys.stderr)
+        tmp_dir = cache_sdk / f".host-protoc-{PROTOC_BOOTSTRAP_VERSION}-{plat_tag}.{os.getpid()}.tmp"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        with tempfile.NamedTemporaryFile(prefix="obsd-protoc-", suffix=".zip", delete=False) as tf:
+            zip_path = pathlib.Path(tf.name)
+        try:
+            subprocess.run(
+                [
+                    "curl",
+                    "--proto",
+                    "=https",
+                    "--tlsv1.2",
+                    "-fL",
+                    "--retry",
+                    "3",
+                    "--connect-timeout",
+                    "15",
+                    "-sS",
+                    "-o",
+                    str(zip_path),
+                    url,
+                ],
+                check=True,
+            )
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(tmp_dir)
+            extracted_bin = tmp_dir / "bin/protoc"
+            if not extracted_bin.is_file():
+                die(f"bootstrapped {zip_name} did not contain bin/protoc")
+            extracted_bin.chmod(0o755)
+            shutil.rmtree(protoc_dir, ignore_errors=True)
+            tmp_dir.replace(protoc_dir)
+        finally:
+            zip_path.unlink(missing_ok=True)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return protoc_bin, (protoc_inc if protoc_inc.is_dir() else None)
+
+
 def patch_openbsd_libc_tree(libc_dir: pathlib.Path, strip_std_workspace_dep: bool = False) -> bool:
     """
     Idempotently patch a `libc` 0.2.x crate source tree so `target_arch = "wasm64"` +
@@ -504,7 +609,7 @@ def _apply_rust_src_patches(rust_src_dir: pathlib.Path) -> pathlib.Path:
         ul_txt = ul_txt.replace(old_cxxabi, new_cxxabi, 1)
     uw_lib.write_text(ul_txt, encoding="utf-8")
 
-    # 3. std/src/sys/personality/mod.rs
+    # 3. std/src/sys/personality/mod.rs & stack_overflow/handler_signal.rs
     pers_mod = lib_dir / "std/src/sys/personality/mod.rs"
     pm_txt = pers_mod.read_text(encoding="utf-8")
     old_pers = 'any(target_env = "msvc", target_family = "wasm") => {'
@@ -514,6 +619,14 @@ def _apply_rust_src_patches(rust_src_dir: pathlib.Path) -> pathlib.Path:
             die(f"patch site 3 (`rust_eh_personality`) not found in {pers_mod}")
         pm_txt = pm_txt.replace(old_pers, new_pers, 1)
     pers_mod.write_text(pm_txt, encoding="utf-8")
+
+    hs_candidates = list(lib_dir.glob("std/src/sys/**/stack_overflow/handler_signal.rs"))
+    for hs_rs in hs_candidates:
+        hs_txt = hs_rs.read_text(encoding="utf-8")
+        old_ss = "    assert_eq!(unsafe { libc::pthread_stackseg_np(libc::pthread_self(), &mut current_stack) }, 0);"
+        new_ss = "    if unsafe { libc::pthread_stackseg_np(libc::pthread_self(), &mut current_stack) } != 0 {\n        return None;\n    }"
+        if new_ss not in hs_txt and old_ss in hs_txt:
+            hs_rs.write_text(hs_txt.replace(old_ss, new_ss, 1), encoding="utf-8")
 
     # 4. compiler-builtins/float/cmp.rs
     cmp_candidates = list(lib_dir.glob("compiler-builtins/**/src/float/cmp.rs")) + list(
@@ -624,19 +737,97 @@ def ensure_patched_rust_sysroot_and_libc(cache_sdk: pathlib.Path, host_rust: Dic
             patch_openbsd_libc_tree(tmp_libc, strip_std_workspace_dep=False)
 
             # Write `rustc` and `rustdoc` wrappers that pin `--sysroot` to `sysroot_dir`
+            # and (for `rustc` on Darwin Mach-O custom JSON targets where `is_like_darwin == false`)
+            # normalize Mach-O embedded-bitcode `section_64` headers (`sectname "\"e\"", segname ".llvmbc"`
+            # -> `sectname ".llvmbc", segname "__LLVM"`) inside any emitted `.rlib` so multi-crate-type
+            # crates (e.g. `cdylib` + `rlib` in `forgecode` / `goose`) pass `rustc` Fat LTO cleanly.
+            fix_rlib_py = tmp_sysroot / "bin/_obsd_fix_macho_rlib_bc.py"
+            fix_rlib_py.write_text(
+                "import os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "out_dir = None\n"
+                "out_file = None\n"
+                "crate_name = None\n"
+                "i = 0\n"
+                "while i < len(args):\n"
+                "    a = args[i]\n"
+                "    if a == '--out-dir' and i + 1 < len(args):\n"
+                "        out_dir = args[i + 1]; i += 2; continue\n"
+                "    if a.startswith('--out-dir='):\n"
+                "        out_dir = a.split('=', 1)[1]; i += 1; continue\n"
+                "    if a == '-o' and i + 1 < len(args):\n"
+                "        out_file = args[i + 1]; i += 2; continue\n"
+                "    if a == '--crate-name' and i + 1 < len(args):\n"
+                "        crate_name = args[i + 1]; i += 2; continue\n"
+                "    if a.startswith('--crate-name='):\n"
+                "        crate_name = a.split('=', 1)[1]; i += 1; continue\n"
+                "    i += 1\n"
+                "cands = []\n"
+                "if out_file and out_file.endswith('.rlib') and os.path.isfile(out_file):\n"
+                "    cands.append(pathlib.Path(out_file))\n"
+                "if out_dir and os.path.isdir(out_dir):\n"
+                "    pat = f'lib{crate_name}*.rlib' if crate_name else '*.rlib'\n"
+                "    cands.extend(pathlib.Path(out_dir).glob(pat))\n"
+                "old_bc = b'\"e\"'.ljust(16, b'\\x00') + b'.llvmbc'.ljust(16, b'\\x00')\n"
+                "new_bc = b'.llvmbc'.ljust(16, b'\\x00') + b'__LLVM'.ljust(16, b'\\x00')\n"
+                "old_cmd = b'\"e\"'.ljust(16, b'\\x00') + b'.llvmcmd'.ljust(16, b'\\x00')\n"
+                "new_cmd = b'.llvmcmd'.ljust(16, b'\\x00') + b'__LLVM'.ljust(16, b'\\x00')\n"
+                "for r in cands:\n"
+                "    if not r.is_file(): continue\n"
+                "    b = r.read_bytes()\n"
+                "    if old_bc in b or old_cmd in b:\n"
+                "        st = r.stat()\n"
+                "        tmp = r.with_name(f'.{r.name}.{os.getpid()}.bcfix')\n"
+                "        tmp.write_bytes(b.replace(old_bc, new_bc).replace(old_cmd, new_cmd))\n"
+                "        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))\n"
+                "        tmp.replace(r)\n",
+                encoding="utf-8",
+            )
             for tool_name, real_bin in (("rustc", host_rust["real_rustc"]), ("rustdoc", host_rust["real_rustdoc"])):
                 wrapper = tmp_sysroot / "bin" / tool_name
-                wrapper.write_text(
-                    "#!/bin/sh\n"
-                    'SYSROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
-                    'for arg in "$@"; do\n'
-                    '  case "$arg" in\n'
-                    '    --sysroot|--sysroot=*) exec "' + str(real_bin) + '" "$@" ;;\n'
-                    "  esac\n"
-                    "done\n"
-                    'exec "' + str(real_bin) + '" --sysroot "$SYSROOT_DIR" "$@"\n',
-                    encoding="utf-8",
-                )
+                if tool_name == "rustc":
+                    wrapper.write_text(
+                        "#!/bin/sh\n"
+                        'SYSROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
+                        "HAS_SYSROOT=0\n"
+                        "NEED_BC_FIX=0\n"
+                        'for arg in "$@"; do\n'
+                        '  case "$arg" in\n'
+                        "    --sysroot|--sysroot=*) HAS_SYSROOT=1 ;;\n"
+                        "    *aarch64-openbsd-darwin.json*|*aarch64-apple-ios*.json*) NEED_BC_FIX=1 ;;\n"
+                        "  esac\n"
+                        "done\n"
+                        'if [ "$NEED_BC_FIX" = "0" ]; then\n'
+                        '  if [ "$HAS_SYSROOT" = "1" ]; then\n'
+                        '    exec "' + str(real_bin) + '" "$@"\n'
+                        "  else\n"
+                        '    exec "' + str(real_bin) + '" --sysroot "$SYSROOT_DIR" "$@"\n'
+                        "  fi\n"
+                        "fi\n"
+                        'if [ "$HAS_SYSROOT" = "1" ]; then\n'
+                        '  "' + str(real_bin) + '" "$@"\n'
+                        "else\n"
+                        '  "' + str(real_bin) + '" --sysroot "$SYSROOT_DIR" "$@"\n'
+                        "fi\n"
+                        "rc=$?\n"
+                        'if [ "$rc" -eq 0 ]; then\n'
+                        '  "' + sys.executable + '" -I "$SYSROOT_DIR/bin/_obsd_fix_macho_rlib_bc.py" "$@"\n'
+                        "fi\n"
+                        "exit $rc\n",
+                        encoding="utf-8",
+                    )
+                else:
+                    wrapper.write_text(
+                        "#!/bin/sh\n"
+                        'SYSROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
+                        'for arg in "$@"; do\n'
+                        '  case "$arg" in\n'
+                        '    --sysroot|--sysroot=*) exec "' + str(real_bin) + '" "$@" ;;\n'
+                        "  esac\n"
+                        "done\n"
+                        'exec "' + str(real_bin) + '" --sysroot "$SYSROOT_DIR" "$@"\n',
+                        encoding="utf-8",
+                    )
                 wrapper.chmod(0o755)
 
             shutil.rmtree(libc_overlay_dir, ignore_errors=True)
@@ -651,25 +842,43 @@ def ensure_patched_rust_sysroot_and_libc(cache_sdk: pathlib.Path, host_rust: Dic
     return sysroot_dir, libc_overlay_dir
 
 
-def ensure_unwind_stub_obj(cache_sdk: pathlib.Path, openbsd_version: str, obsd_root: pathlib.Path) -> pathlib.Path:
+def ensure_unwind_stub_obj(
+    cache_sdk: pathlib.Path,
+    openbsd_version: str,
+    obsd_root: pathlib.Path,
+    backend: str = "",
+    pal: str = "",
+    sdk: str = "",
+) -> pathlib.Path:
+    resolved_backend = (backend or os.environ.get("COMPAT_BACKEND", "emulate")).strip() or "emulate"
+    resolved_pal = (pal or os.environ.get("COMPAT_PAL", "emscripten")).strip() or "emscripten"
+    resolved_sdk = (sdk or os.environ.get("COMPAT_SDK", "")).strip()
+    if resolved_pal == "darwin" and not resolved_sdk:
+        resolved_sdk = "macosx" if resolved_backend == "translate" else "iphonesimulator"
+
     stub_c = SDK_RUST_DIR / "unwind_stub.c"
     obsd_cc = SDK_ROOT / "bin/obsd-cc"
     sig = hashlib.sha256(
-        f"{openbsd_version}:{obsd_root}:{stub_c.read_text(encoding='utf-8')}".encode("utf-8")
+        f"v2:{openbsd_version}:{resolved_backend}:{resolved_pal}:{resolved_sdk}:{obsd_root}:{stub_c.read_text(encoding='utf-8')}".encode("utf-8")
     ).hexdigest()[:16]
-    out_dir = cache_sdk / f"rust-unwind-{openbsd_version}-{sig}"
+    lane_tag = f"{resolved_backend}-{resolved_pal}" + (f"-{resolved_sdk}" if resolved_sdk else "")
+    out_dir = cache_sdk / f"rust-unwind-{openbsd_version}-{lane_tag}-{sig}"
     out_obj = out_dir / "unwind_stub.o"
     if out_obj.is_file():
         return out_obj
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = cache_sdk / f"rust-unwind-{openbsd_version}.lock"
+    lock_path = cache_sdk / f"rust-unwind-{openbsd_version}-{lane_tag}.lock"
     with lock_path.open("w") as lock_fp:
         fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
         if out_obj.is_file():
             return out_obj
         env = dict(os.environ)
         env["OPENBSD_VERSION"] = openbsd_version
+        env["COMPAT_BACKEND"] = resolved_backend
+        env["COMPAT_PAL"] = resolved_pal
+        if resolved_sdk:
+            env["COMPAT_SDK"] = resolved_sdk
         env["LIBOBSDCOMPAT_ROOT"] = str(obsd_root)
         tmp_obj = out_dir / f".unwind_stub.{os.getpid()}.o"
         subprocess.run(
@@ -679,6 +888,184 @@ def ensure_unwind_stub_obj(cache_sdk: pathlib.Path, openbsd_version: str, obsd_r
         )
         tmp_obj.replace(out_obj)
     return out_obj
+
+
+def _patch_apple_asm_guards_in_file(fp: pathlib.Path) -> None:
+    if not fp.is_file():
+        return
+    orig = fp.read_text(encoding="utf-8", errors="replace")
+    has_apple_guard = "__APPLE__" in orig and "LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO" not in orig
+    has_text_banner = fp.suffix == ".S" and "77,118,56,44" in orig
+    if not has_apple_guard and not has_text_banner:
+        return
+    new_lines: List[str] = []
+    for ln in orig.splitlines(keepends=True):
+        if fp.suffix == ".S" and ln.lstrip().startswith(".byte") and "77,118,56,44" in ln:
+            # Strip unreferenced Perlasm ASCII copyright banners ("... for ARMv8, CRYPTOGAMS...")
+            # emitted directly into `__TEXT,__text`, where `"Mv8,"` (`0x2c38764d`) disassembles
+            # as `stnp s13, s29, [x18, #-0x40]` under `llvm-objdump -d` / `otool -tvV`.
+            continue
+        if "__APPLE__" in ln and "LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO" not in ln:
+            if "#ifdef __APPLE__" in ln:
+                ln = ln.replace("#ifdef __APPLE__", "#if defined(__APPLE__) || defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO)")
+            elif "#   ifdef __APPLE__" in ln:
+                ln = ln.replace("#   ifdef __APPLE__", "#   if defined(__APPLE__) || defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO)")
+            elif "!defined(__APPLE__)" in ln:
+                ln = ln.replace("!defined(__APPLE__)", "(!defined(__APPLE__) && !defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO))")
+            elif "defined(__APPLE__)" in ln:
+                ln = ln.replace("defined(__APPLE__)", "(defined(__APPLE__) || defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO))")
+        new_lines.append(ln)
+    updated = "".join(new_lines)
+    if updated != orig:
+        fp.write_text(updated, encoding="utf-8")
+
+
+def patch_darwin_macho_crate_tree(crate_dir: pathlib.Path) -> None:
+    """
+    Idempotently patch `ring-*` and `aws-lc-sys-*` inside `$WRKBUILD/modcargo-crates/`
+    for Darwin OpenBSD (`target_os = "openbsd"`, `binary-format = "mach-o"`):
+      - Keeps `__APPLE__` undefined in C sources so OpenBSD `sysctl` / `arc4random_buf`
+        paths compile without `<TargetConditionals.h>`.
+      - Selects Mach-O `ios64` / `apple-aarch64` `.S` assembly and enables `_` Mach-O
+        symbol prefixing under `defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO)`.
+    """
+    nm = crate_dir.name
+    if nm.startswith("ring-"):
+        build_rs = crate_dir / "build.rs"
+        if build_rs.is_file():
+            orig = build_rs.read_text(encoding="utf-8")
+            txt = orig
+            if "LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO" not in txt:
+                txt = txt.replace('\n    "openbsd",', "")
+                txt = txt.replace(
+                    "oss: APPLE_ABI,\n        arch: AARCH64,",
+                    'oss: &["ios", "macos", "openbsd", "tvos", "visionos", "watchos"],\n        arch: AARCH64,',
+                    1,
+                )
+                txt = txt.replace(
+                    'Some("#if defined(__APPLE__)")',
+                    'Some("#if defined(__APPLE__) || defined(LIBOBSDCOMPAT_OBJECT_FORMAT_MACHO)")',
+                )
+                if txt != orig:
+                    build_rs.write_text(txt, encoding="utf-8")
+        pregen = crate_dir / "pregenerated"
+        if pregen.is_dir():
+            for p in sorted(pregen.rglob("*")):
+                if p.is_file() and p.suffix in (".S", ".h"):
+                    _patch_apple_asm_guards_in_file(p)
+    elif nm.startswith("aws-lc-sys-"):
+        cc_b = crate_dir / "builder/cc_builder.rs"
+        if cc_b.is_file():
+            cb_orig = cc_b.read_text(encoding="utf-8")
+            cb_txt = cb_orig
+            if 'target_os() == "openbsd"' not in cb_txt:
+                cb_txt = cb_txt.replace(
+                    '} else if target_vendor() == "apple" {',
+                    '} else if target_vendor() == "apple" || (target_os() == "openbsd" && target_arch() == "aarch64") {',
+                    1,
+                )
+                cb_txt = cb_txt.replace(
+                    '} else if target_vendor() != "apple" {',
+                    '} else if target_vendor() != "apple" && !(target_os() == "openbsd" && target_arch() == "aarch64") {',
+                    1,
+                )
+                if cb_txt != cb_orig:
+                    cc_b.write_text(cb_txt, encoding="utf-8")
+        for rel in (
+            "generated-include/openssl/boringssl_prefix_symbols_asm.h",
+            "aws-lc/crypto/fipsmodule/ml_dsa/mldsa/common.h",
+            "aws-lc/crypto/fipsmodule/ml_dsa/mldsa/sys.h",
+            "aws-lc/crypto/fipsmodule/ml_kem/mlkem/common.h",
+            "aws-lc/crypto/fipsmodule/ml_kem/mlkem/sys.h",
+        ):
+            _patch_apple_asm_guards_in_file(crate_dir / rel)
+        for sub_rel in ("aws-lc/generated-src/ios-aarch64", "aws-lc/third_party/s2n-bignum"):
+            sdir = crate_dir / sub_rel
+            if sdir.is_dir():
+                for p in sorted(sdir.rglob("*")):
+                    if p.is_file() and p.suffix in (".S", ".h"):
+                        _patch_apple_asm_guards_in_file(p)
+        src_dir = crate_dir / "src"
+        if src_dir.is_dir():
+            for rs_p in sorted(src_dir.glob("*.rs")):
+                rs_orig = rs_p.read_text(encoding="utf-8", errors="replace")
+                if '#[link_name = "\\u{1}aws_lc_' in rs_orig:
+                    rs_p.write_text(
+                        rs_orig.replace('#[link_name = "\\u{1}aws_lc_', '#[link_name = "aws_lc_'),
+                        encoding="utf-8",
+                    )
+
+
+def _find_homebrew_llvm_tool(tool: str) -> str:
+    pfx = os.environ.get("OBSD_LLVM_PREFIX", "").strip()
+    cands = ([f"{pfx}/bin/{tool}"] if pfx else []) + [
+        f"/opt/homebrew/opt/llvm/bin/{tool}",
+        f"/usr/local/opt/llvm/bin/{tool}",
+    ]
+    for c in cands:
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    found = shutil.which(tool)
+    if found:
+        return found
+    die(f"missing Homebrew LLVM `{tool}` under /opt/homebrew/opt/llvm/bin or OBSD_LLVM_PREFIX")
+
+
+def _bank_darwin_emulate_rust_bitcode(
+    bc_path: pathlib.Path,
+    obsd_root: pathlib.Path,
+    llvm_target: str,
+) -> pathlib.Path:
+    """
+    Lower emulated TLS and apply `ObsdGuestBankPass` (`__GUEST_INIT` + `x20`/TSD bank
+    redirection) to `rustc`'s post-LTO `.rcgu.bc` bitcode on `emulate/darwin`, then
+    emit an `x18`-clean arm64 Mach-O object via LLVM `llc`.
+    """
+    host_tool_dir = pathlib.Path(
+        os.environ.get("OBSD_LLVM_GUEST_BANK_BUILD_DIR", str(obsd_root / "build/llvm-guest-bank"))
+    )
+    pass_dylib = host_tool_dir / "libObsdGuestBankPass.dylib"
+    if not pass_dylib.is_file():
+        # Trigger `compile_guest_banked_darwin.sh` once under its lock to build `libObsdGuestBankPass.dylib`.
+        with tempfile.TemporaryDirectory(prefix="obsd-rust-bank-init-") as td:
+            tp = pathlib.Path(td)
+            dc = tp / "init.c"
+            dc.write_text("int __obsd_rust_bank_probe(void) { return 0; }\n", encoding="utf-8")
+            subprocess.run([str(SDK_ROOT / "bin/obsd-cc"), "-c", str(dc), "-o", str(tp / "init.o")], check=True)
+    if not pass_dylib.is_file():
+        die(f"missing {pass_dylib} after initializing Darwin guest bank pass")
+
+    opt_bin = _find_homebrew_llvm_tool("opt")
+    llc_bin = _find_homebrew_llvm_tool("llc")
+    bank_bc = bc_path.with_suffix(".obsd-bank.bc")
+    bank_obj = bc_path.with_suffix(".obsd-bank.o")
+    subprocess.run(
+        [
+            opt_bin,
+            f"-load-pass-plugin={pass_dylib}",
+            "-passes=lower-emutls,obsd-guest-bank",
+            str(bc_path),
+            "-o",
+            str(bank_bc),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            llc_bin,
+            "-filetype=obj",
+            f"-mtriple={llvm_target}",
+            "-mattr=+v8a,+neon,+fp-armv8,+reserve-x18",
+            "--frame-pointer=non-leaf",
+            "--relocation-model=pic",
+            "-O2",
+            str(bank_bc),
+            "-o",
+            str(bank_obj),
+        ],
+        check=True,
+    )
+    return bank_obj
 
 
 def expand_rsp_args(argv: Sequence[str]) -> List[str]:
@@ -810,9 +1197,13 @@ def run_rust_ld(raw_argv: Sequence[str]) -> int:
     """
     argv = expand_rsp_args(raw_argv)
     openbsd_version = os.environ.get("OPENBSD_VERSION", "8.0").strip() or "8.0"
+    backend = os.environ.get("COMPAT_BACKEND", "emulate").strip() or "emulate"
+    pal = os.environ.get("COMPAT_PAL", "emscripten").strip() or "emscripten"
+    sdk = os.environ.get("COMPAT_SDK", "").strip()
+    target_cfg = resolve_rust_matrix_target(openbsd_version, backend, pal, sdk)
     obsd_root = resolve_libobsdcompat_root()
     cache_sdk = resolve_cache_sdk_dir()
-    unwind_obj = ensure_unwind_stub_obj(cache_sdk, openbsd_version, obsd_root)
+    unwind_obj = ensure_unwind_stub_obj(cache_sdk, openbsd_version, obsd_root, backend, pal, sdk)
 
     obsd_cc = SDK_ROOT / "bin/obsd-cc"
     cc_args: List[str] = ["-nostdlib"]
@@ -823,7 +1214,32 @@ def run_rust_ld(raw_argv: Sequence[str]) -> int:
     n = len(argv)
     while i < n:
         a = argv[i]
-        if a in ("-flavor", "-m", "-z", "-mllvm", "--export", "--export-if-defined", "--entry", "-e", "-soname", "-rpath") and i + 1 < n:
+        if a == "-platform_version" and i + 3 < n:
+            i += 4
+            continue
+        if a in (
+            "-flavor",
+            "-m",
+            "-z",
+            "-mllvm",
+            "--export",
+            "--export-if-defined",
+            "--entry",
+            "-e",
+            "-soname",
+            "-rpath",
+            "-arch",
+            "-syslibroot",
+            "-exported_symbols_list",
+        ) and i + 1 < n:
+            i += 2
+            continue
+        if a == "-filelist" and i + 1 < n:
+            fl_path = pathlib.Path(argv[i + 1])
+            if fl_path.is_file():
+                for fl_ln in fl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if fl_ln.strip():
+                        cc_args.append(fl_ln.strip())
             i += 2
             continue
         if a.startswith(
@@ -840,6 +1256,9 @@ def run_rust_ld(raw_argv: Sequence[str]) -> int:
                 "--lto-",
                 "-O",
                 "-z",
+                "-mmacosx-version-min=",
+                "-mios-version-min=",
+                "-miphoneos-version-min=",
             )
         ):
             i += 1
@@ -869,15 +1288,23 @@ def run_rust_ld(raw_argv: Sequence[str]) -> int:
             "-s",
             "--fatal-warnings",
             "--no-demangle",
+            "-nodefaultlibs",
+            "-nostartfiles",
+            "-pie",
+            "-no-pie",
+            "-dead_strip",
+            "-no_deduplicate",
+            "-headerpad_max_install_names",
         ):
             i += 1
             continue
-        if a in ("--strip-debug", "-S"):
+        if a in ("--strip-debug", "-S", "-Wl,--strip-debug", "-Wl,-S", "-Wl,-x"):
             strip_debug = True
             i += 1
             continue
         if a in ("--whole-archive", "--no-whole-archive"):
-            cc_args.append(f"-Wl,{a}")
+            if pal == "emscripten":
+                cc_args.append(f"-Wl,{a}")
             i += 1
             continue
         if a == "-o" and i + 1 < n:
@@ -909,22 +1336,116 @@ def run_rust_ld(raw_argv: Sequence[str]) -> int:
             i += 1
             continue
         if a.startswith("-"):
-            # Ignore unrecognized wasm-lld-only flags while forwarding -Wl,*
+            # Forward compatible -Wl,* flags while dropping ELF-only -Wl,* flags on Darwin
             if a.startswith("-Wl,"):
-                cc_args.append(a)
+                if pal == "darwin":
+                    kept_wl = [
+                        tok
+                        for tok in a[4:].split(",")
+                        if tok
+                        and tok
+                        not in (
+                            "--as-needed",
+                            "--no-as-needed",
+                            "-Bstatic",
+                            "-Bdynamic",
+                            "--eh-frame-hdr",
+                            "--gc-sections",
+                            "--no-gc-sections",
+                            "-dead_strip",
+                            "--strip-all",
+                            "-s",
+                        )
+                        and not tok.startswith("-z")
+                    ]
+                    if kept_wl:
+                        cc_args.append("-Wl," + ",".join(kept_wl))
+                else:
+                    cc_args.append(a)
             i += 1
             continue
         cc_args.append(a)
         i += 1
 
-    if strip_debug:
-        cc_args.append("-Wl,--strip-debug")
-    cc_args.append(str(unwind_obj))
-    if output_path is not None:
-        cc_args.extend(["-o", output_path])
+    if pal == "darwin" and backend == "emulate":
+        llvm_target = target_cfg.get("llvm_target", "arm64-apple-ios17.0.0-simulator")
+        banked_args: List[str] = []
+        for item in cc_args:
+            if item.endswith(".o") and os.path.isfile(item):
+                bc_cand = pathlib.Path(item[:-2] + ".bc")
+                if bc_cand.is_file():
+                    banked_o = _bank_darwin_emulate_rust_bitcode(bc_cand, obsd_root, llvm_target)
+                    banked_args.append(str(banked_o))
+                    continue
+            banked_args.append(item)
+        cc_args = banked_args
 
-    rc = subprocess.run([str(obsd_cc), *cc_args]).returncode
-    if rc == 0 and output_path is not None:
+    if strip_debug and pal == "emscripten":
+        cc_args.append("-Wl,--strip-debug")
+    is_shared_link = any(x in argv for x in ("-dylib", "-dynamiclib", "-shared")) or (
+        output_path or ""
+    ).endswith((".dylib", ".so"))
+    with tempfile.TemporaryDirectory(prefix="obsd-rust-ld-") as ld_td:
+        staged_unwind = pathlib.Path(ld_td) / "unwind_stub.o"
+        shutil.copy2(unwind_obj, staged_unwind)
+        if pal == "darwin" and backend == "translate" and not is_shared_link:
+            # Pre-link all Rust `.o` + `.rlib` inputs with `unwind_stub.o` via Apple `ld -r -S`
+            # WITHOUT `-keep_private_externs` while unexporting `_dlopen`/`_dlsym`/`_dlclose`/
+            # `_dlerror`/`_dl_iterate_phdr`. This turns the guest stubs into true local (`t`,
+            # non-`N_PEXT`) symbols so `obsd-cc`'s subsequent `-keep_private_externs` partial
+            # link cannot leak `N_PEXT _dlsym` into `libobsdc` (`host_ops.c` `darwin_sym`),
+            # which must bind `_dlsym` from `/usr/lib/libSystem.B.dylib`.
+            rust_obj_inputs: List[str] = []
+            other_cc_args: List[str] = []
+            idx_a = 0
+            while idx_a < len(cc_args):
+                tok_a = cc_args[idx_a]
+                if tok_a in ("-L", "-l") and idx_a + 1 < len(cc_args):
+                    other_cc_args.extend([tok_a, cc_args[idx_a + 1]])
+                    idx_a += 2
+                    continue
+                if not tok_a.startswith("-") and tok_a.endswith((".o", ".rlib")) and os.path.isfile(tok_a):
+                    rust_obj_inputs.append(tok_a)
+                else:
+                    other_cc_args.append(tok_a)
+                idx_a += 1
+            merged_rust_o = pathlib.Path(ld_td) / "rust_guest_merged.o"
+            pre_ld_cmd = [
+                "/usr/bin/xcrun",
+                "--sdk",
+                "macosx",
+                "ld",
+                "-r",
+                "-arch",
+                "arm64",
+                "-S",
+                "-u",
+                "_main",
+                "-unexported_symbol",
+                "_dlopen",
+                "-unexported_symbol",
+                "_dlsym",
+                "-unexported_symbol",
+                "_dlclose",
+                "-unexported_symbol",
+                "_dlerror",
+                "-unexported_symbol",
+                "_dl_iterate_phdr",
+                *rust_obj_inputs,
+                str(staged_unwind),
+                "-o",
+                str(merged_rust_o),
+            ]
+            pre_rc = subprocess.run(pre_ld_cmd).returncode
+            if pre_rc != 0:
+                return pre_rc
+            cc_args = [str(merged_rust_o), *other_cc_args]
+        else:
+            cc_args.append(str(staged_unwind))
+        if output_path is not None:
+            cc_args.extend(["-o", output_path])
+        rc = subprocess.run([str(obsd_cc), *cc_args]).returncode
+    if rc == 0 and output_path is not None and pal == "emscripten":
         rewrite_wasm_relro_segments(pathlib.Path(output_path))
     return rc
 
@@ -994,6 +1515,8 @@ def parse_git_sources_from_lockfile(lock_path: pathlib.Path) -> List[Dict[str, s
     if not lock_path.is_file():
         return []
     try:
+        import tomllib
+
         data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     except Exception:
         return []
@@ -1069,6 +1592,8 @@ def prepare_cargo_workspace(
             has_vendored_crates = True
             if sub.name.startswith("libc-") and target_cfg["target_name"] == "wasm64-unknown-openbsd":
                 patch_openbsd_libc_tree(sub, strip_std_workspace_dep=False)
+            elif target_cfg["pal"] == "darwin":
+                patch_darwin_macho_crate_tree(sub)
             cksum = sub / ".cargo-checksum.json"
             pkg_sha = archive_sha_by_stem.get(sub.name)
             if pkg_sha is None and cksum.is_file():
@@ -1176,6 +1701,7 @@ def build_isolated_cargo_env(
     openbsd_version: str,
     obsd_root: pathlib.Path,
     stage_dir: pathlib.Path,
+    host_protoc: Optional[Tuple[pathlib.Path, Optional[pathlib.Path]]] = None,
 ) -> Dict[str, str]:
     env = dict(os.environ)
     guest_cflags = env.get("CFLAGS", "-O2")
@@ -1233,12 +1759,14 @@ def build_isolated_cargo_env(
     env["OPENBSD_VERSION"] = openbsd_version
     env["COMPAT_BACKEND"] = target_cfg["backend"]
     env["COMPAT_PAL"] = target_cfg["pal"]
+    if target_cfg.get("sdk"):
+        env["COMPAT_SDK"] = target_cfg["sdk"]
     env["OBSD_STAGE_DIR"] = str(stage_dir)
 
     t_sfx = target_cfg["cargo_env_suffix"]
     t_up = target_cfg["cargo_upper_suffix"]
 
-    if target_cfg["target_name"] == "wasm64-unknown-openbsd":
+    if target_cfg["status"] == "active":
         env[f"CC_{t_sfx}"] = str(sdk_bin / "obsd-cc")
         env[f"CXX_{t_sfx}"] = str(sdk_bin / "obsd-c++")
         env[f"AR_{t_sfx}"] = str(sdk_bin / "obsd-ar")
@@ -1248,14 +1776,33 @@ def build_isolated_cargo_env(
         env[f"CFLAGS_{t_sfx}"] = f"{guest_cflags} {guest_cppflags}".strip()
         env[f"CXXFLAGS_{t_sfx}"] = f"{guest_cxxflags} {guest_cppflags}".strip()
         env[f"CARGO_TARGET_{t_up}_LINKER"] = str(sdk_bin / "obsd-rust-ld")
+        if target_cfg["pal"] == "darwin" and target_cfg["backend"] == "emulate":
+            cur_rf = env.get(f"CARGO_TARGET_{t_up}_RUSTFLAGS", "").strip()
+            env[f"CARGO_TARGET_{t_up}_RUSTFLAGS"] = f"{cur_rf} -C save-temps".strip()
 
     env.setdefault("AWS_LC_SYS_CMAKE_BUILDER", "0")
     env.setdefault("ONIGURUMA_NO_PKG_CONFIG", "1")
     env.setdefault("LIBSQLITE3_SYS_BUNDLED", "1")
+    env.setdefault("LIBSQLITE3_FLAGS", "-DSQLITE_OMIT_LOAD_EXTENSION=1")
+    if host_protoc is not None:
+        env.setdefault("PROTOC", str(host_protoc[0]))
+        if host_protoc[1] is not None and host_protoc[1].is_dir():
+            env.setdefault("PROTOC_INCLUDE", str(host_protoc[1]))
+    if sys.platform == "darwin" and not env.get("LIBCLANG_PATH"):
+        for cand_lc in (
+            "/opt/homebrew/opt/llvm/lib",
+            "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib",
+            "/Library/Developer/CommandLineTools/usr/lib",
+        ):
+            if pathlib.Path(cand_lc, "libclang.dylib").is_file():
+                env["LIBCLANG_PATH"] = cand_lc
+                break
 
     env["RUSTUP_HOME"] = str(host_rust["rustup_home"])
     env["CARGO_HOME"] = str(cargo_home)
     env.setdefault("CARGO_TARGET_DIR", str(wrkbuild / "target"))
+    if env.get("JOBS", "").strip().isdigit():
+        env.setdefault("CARGO_BUILD_JOBS", env["JOBS"].strip())
     env["RUSTC"] = str(sysroot_dir / "bin/rustc")
     env["RUSTDOC"] = str(sysroot_dir / "bin/rustdoc")
 
@@ -1268,6 +1815,7 @@ def build_isolated_cargo_env(
         str(sdk_bin),
         str(sysroot_dir / "bin"),
         str(host_rust["cargo_home"] / "bin"),
+        *([str(host_protoc[0].parent)] if host_protoc is not None else []),
         env.get("PATH", "/usr/bin:/bin"),
     ]
     env["PATH"] = ":".join(path_parts)
@@ -1299,9 +1847,10 @@ def run_obsd_cargo(argv: Sequence[str]) -> int:
     cache_sdk = resolve_cache_sdk_dir()
 
     host_rust = ensure_host_rust(cache_sdk)
+    host_protoc = ensure_host_protoc(cache_sdk)
     sysroot_dir, libc_overlay_dir = ensure_patched_rust_sysroot_and_libc(cache_sdk, host_rust)
-    if target_cfg["target_name"] == "wasm64-unknown-openbsd":
-        ensure_unwind_stub_obj(cache_sdk, openbsd_version, obsd_root)
+    if target_cfg["status"] == "active":
+        ensure_unwind_stub_obj(cache_sdk, openbsd_version, obsd_root, backend, pal, target_cfg.get("sdk", ""))
 
     cwd = pathlib.Path.cwd().resolve()
     wrksrc = pathlib.Path(os.environ.get("WRKSRC", str(cwd))).resolve()
@@ -1351,6 +1900,7 @@ def run_obsd_cargo(argv: Sequence[str]) -> int:
         openbsd_version=openbsd_version,
         obsd_root=obsd_root,
         stage_dir=stage_dir,
+        host_protoc=host_protoc,
     )
 
     # Determine primary cargo subcommand (first non-option token)
@@ -1376,6 +1926,8 @@ def run_obsd_cargo(argv: Sequence[str]) -> int:
         if not has_target:
             cmd.extend(["--target", target_cfg["target_arg"]])
         opt_level = os.environ.get("OBSD_CARGO_OPT_LEVEL", "s").strip() or "s"
+        is_darwin = target_cfg["pal"] == "darwin"
+        lto_cfg = 'profile.release.lto="fat"' if is_darwin else "profile.release.lto=false"
         cmd.extend(
             [
                 "--config",
@@ -1383,7 +1935,8 @@ def run_obsd_cargo(argv: Sequence[str]) -> int:
                 "--config",
                 'profile.release.strip="debuginfo"',
                 "--config",
-                "profile.release.lto=false",
+                lto_cfg,
+                *(["--config", "profile.release.codegen-units=1"] if is_darwin else []),
                 "--config",
                 'profile.release.panic="abort"',
             ]

@@ -1,0 +1,26 @@
+{
+  "abi-return-struct-as-int": true,
+  "arch": "aarch64",
+  "archive-format": "darwin",
+  "binary-format": "mach-o",
+  "crt-objects-fallback": "false",
+  "data-layout": "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
+  "eh-frame-header": false,
+  "emit-debug-gdb-scripts": false,
+  "exe-suffix": "",
+  "features": "+v8a,+neon,+fp-armv8,+reserve-x18",
+  "frame-pointer": "non-leaf",
+  "has-thread-local": false,
+  "linker": "obsd-rust-ld",
+  "linker-flavor": "gnu-cc",
+  "llvm-target": "arm64-apple-macosx14.0.0",
+  "max-atomic-width": 128,
+  "os": "openbsd",
+  "panic-strategy": "abort",
+  "relocation-model": "pic",
+  "target-family": [
+    "unix"
+  ],
+  "target-pointer-width": 64,
+  "tls-model": "emulated"
+}

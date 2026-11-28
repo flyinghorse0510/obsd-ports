@@ -1,5 +1,5 @@
 port = "x11/fltk"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["graphics/jpeg", "graphics/png"]
 build_style = "gnu"
 use_gmake = true
@@ -19,6 +19,7 @@ ldflags = [
 ]
 
 configure_args = [
+    "ac_cv_path_PKGCONFIG=obsd-pkg-config",
     "--sysconfdir=/usr/local/etc",
     "--enable-threads",
     "--enable-xft",

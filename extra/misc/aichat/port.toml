@@ -4,7 +4,7 @@ cargo_bins = ["aichat"]
 
 only_for_versions = ["7.8", "7.9", "8.0"]
 only_for_backends = ["emulate", "translate"]
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 
 post_install = [
     "$INSTALL_DATA_DIR \"$STAGE_DIR/usr/local/share/bash-completion/completions\"",
@@ -51,3 +51,10 @@ env = { TOKIO_WORKER_THREADS = "2", RAYON_NUM_THREADS = "2" }
 
 [targets."emulate/darwin"]
 env = { OBSD_DARWIN_EMULATE_APPLET = "1" }
+
+[targets."translate/darwin"]
+[[targets."translate/darwin".applets]]
+sym = "aichat"
+binary = "/usr/local/bin/aichat"
+paths = ["/usr/local/bin/aichat"]
+entry = "auto"

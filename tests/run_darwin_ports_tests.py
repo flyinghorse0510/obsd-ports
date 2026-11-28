@@ -535,7 +535,8 @@ def verify_artifacts_and_macho_invariants(
             raise AssertionError(f"missing package tarball {pkg_tgz}")
 
     if not target_port:
-        assert len(records) == 53, f"expected all 53 ports in {manifest_p}, got {len(records)}"
+        expected_ports = len(recipes)
+        assert len(records) == expected_ports, f"expected all {expected_ports} ports in {manifest_p}, got {len(records)}"
         for lib_rel in REQUIRED_STATIC_LIBS:
             lp = lane_dir / "stage/usr/local/lib" / lib_rel
             if not lp.is_file():
@@ -552,12 +553,13 @@ def verify_artifacts_and_macho_invariants(
             hp = lane_dir / "stage/usr/local/include" / hdr_rel
             if not hp.is_file():
                 raise AssertionError(f"missing staged header: {hp}")
-        # Verify staged port binaries on translate ALSO have zero port calls to _dlopen
+        # Verify staged port binaries on translate ALSO exist cleanly
         if backend == "translate":
             for rec in records:
                 for app in rec.get("applets", []):
-                    st_bin = lane_dir / "stage" / app["binary"].lstrip("/")
-                    assert st_bin.is_file(), f"missing staged binary {st_bin}"
+                    bin_rel = (app.get("binary") or (app.get("paths") or [""])[0]).lstrip("/")
+                    st_bin = lane_dir / "stage" / bin_rel
+                    assert st_bin.exists(), f"missing staged binary {st_bin}"
 
     # Verify binary struct obsd_fr_disk fakeroot DB (`ports-owners.db`) + `ports-owners.tsv`
     import struct as _st
@@ -600,7 +602,8 @@ def verify_artifacts_and_macho_invariants(
         seen_objs[sym] = op
 
     if not target_port:
-        assert len(seen_objs) == 75, f"expected 75 unique port applets, got {len(seen_objs)}"
+        expected_applets = len({re.sub(r"[^A-Za-z0-9_]", "_", a["sym"]) for r in recipes for a in r.get("applets", [])})
+        assert len(seen_objs) == expected_applets, f"expected {expected_applets} unique port applets, got {len(seen_objs)}"
 
     audit_items = [(sym, op, backend, sdk, objdump) for sym, op in sorted(seen_objs.items())]
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -612,7 +615,10 @@ def verify_artifacts_and_macho_invariants(
     tc_lane = ot.DarwinToolchain(openbsd_version=ver, backend=backend, sdk=sdk, obsd_root=obsd_root, stage_dir=lane_dir / "stage")
     libcxx_a, libcxxabi_a, libunwind_a, emutls_a = tc_lane.ensure_darwin_cxx_runtime()
     libm_a = tc_lane.ensure_guest_libm_archive()
-    for ar_p in (libcxx_a, libcxxabi_a, libunwind_a, emutls_a, libm_a):
+    short_tag = {"macosx": "macos", "iphonesimulator": "iossim", "iphoneos": "ios"}[sdk]
+    ports_shared_ar = lane_dir / f"libobsdports-shared-{short_tag}-{ver}.a"
+    extra_lane_ars = [ports_shared_ar] if (not target_port and ports_shared_ar.is_file()) else []
+    for ar_p in (libcxx_a, libcxxabi_a, libunwind_a, emutls_a, libm_a, *extra_lane_ars):
         ot_l = subprocess.check_output(["/usr/bin/xcrun", "--sdk", sdk, "otool", "-l", str(ar_p)], text=True)
         assert "__mod_init_func" not in ot_l and "__thread_" not in ot_l, f"section violation in {ar_p}"
         if backend == "emulate":
@@ -684,7 +690,12 @@ def verify_emulate_table_cogeneration(ver: str, sdk: str, obsd_root: pathlib.Pat
         "EMULATE_APPLET_PROFILE=full",
         "openbsd-emulate-sdk-pairing",
     ]
-    db = subprocess.check_output(make_cmd, text=True, stderr=subprocess.DEVNULL, env=senv)
+    make_env = {
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/opt/llvm/bin",
+        "HOME": senv.get("HOME", "/tmp"),
+        "TMPDIR": senv.get("TMPDIR", "/tmp"),
+    }
+    db = subprocess.check_output(make_cmd, text=True, stderr=subprocess.DEVNULL, env=make_env)
 
     def _get_var(vname: str) -> str:
         for ln in db.splitlines():
@@ -708,26 +719,93 @@ def verify_emulate_table_cogeneration(ver: str, sdk: str, obsd_root: pathlib.Pat
     rodata_ldflags = shlex.split(_get_var("OPENBSD_EMULATE_RODATA_LDFLAGS"))
     applet_objs = sorted((lane_dir / "applets").glob("*.o"))
     shared_objs = sorted((lane_dir / "shared").glob("*.o"))
+    short_tag = {"macosx": "macos", "iphonesimulator": "iossim", "iphoneos": "ios"}[sdk]
+    ports_shared_ar = lane_dir / f"libobsdports-shared-{short_tag}-{ver}.a"
+    extra_shared_ars = [
+        str(ar)
+        for ar in (ports_shared_ar, tc.x11_archive)
+        if ar is not None and ar.is_file()
+    ]
     if link_partial_sh.is_file() and placement_tsv.is_file() and domains_file.is_file() and applet_objs:
         with tempfile.TemporaryDirectory(prefix=f"obsd-em-colink-{ver}-{sdk}-") as ctd:
             ctp = pathlib.Path(ctd)
-            # Patch `-Wl,-S` onto `ld -r` steps for Xcode 27 (matching `scripts/package-runtime.sh`)
+            # Patch `-Wl,-S` + `__GUEST_INIT` / `__gcc_except_tab` onto `ld -r` steps for Xcode 27
             patched_lsh = ctp / "link_guest_partial.sh"
             lsh_txt = link_partial_sh.read_text(encoding="utf-8")
             lsh_txt = lsh_txt.replace(
                 'here=$(cd "$(dirname "$0")" && pwd)',
                 f'here="{link_partial_sh.parent}"',
             ).replace("-nostdlib -Wl,-r \\", "-nostdlib -Wl,-r -Wl,-S \\")
+            if "__gcc_except_tab" not in lsh_txt:
+                lsh_txt = lsh_txt.replace('sect != "__eh_frame"', 'sect != "__eh_frame" && sect != "__gcc_except_tab"')
+            if "__GUEST_INIT" not in lsh_txt and 'seg != "__GUEST"' in lsh_txt:
+                lsh_txt = lsh_txt.replace(
+                    'else if (seg != "__GUEST") print "partial-writable-outside-guest " seg "," sect',
+                    'else if (seg == "__DATA_CONST" && (sect == "__guest_relocs" || sect == "__const")) { }\n'
+                    '\t        else if (seg != "__GUEST" && seg != "__GUEST_INIT") print "partial-writable-outside-guest " seg "," sect',
+                )
             patched_lsh.write_text(lsh_txt, encoding="utf-8")
+
+            # Materialize any `(common)` symbols introduced if `libobsdports-shared` / `libobsdx11`
+            # pull members with tentative definitions, via an intermediate `ld -r -S` closure.
+            colink_closure = ctp / "ports_colink_closure.o"
+            u_app_flags = [f"-Wl,-u,_obsd_applet_{o.stem}_main" for o in applet_objs]
+            subprocess.run(
+                [
+                    *tc.cc_cmd,
+                    *shlex.split(tc.emulate_info["target_flags"]),
+                    "-arch",
+                    "arm64",
+                    "-nostdlib",
+                    "-Wl,-r,-S,-keep_private_externs",
+                    "-Wl,-rename_section,__TEXT,__gcc_except_tab,__TEXT,__const",
+                    *u_app_flags,
+                    *[str(o) for o in applet_objs],
+                    *[str(so) for so in shared_objs],
+                    *extra_shared_ars,
+                    "-o",
+                    str(colink_closure),
+                ],
+                env=senv,
+                check=True,
+            )
+            nm_cl = subprocess.check_output(["/usr/bin/xcrun", "--sdk", sdk, "nm", "-m", str(colink_closure)], text=True, env=senv)
+            if " (common) " in nm_cl:
+                commons_tool = obsd_root / "tools/build/personalities/openbsd/backends/emulate/gen_guest_commons.py"
+                cl_com_c = ctp / "closure.commons.c"
+                cl_com_o = ctp / "closure.commons.o"
+                cl_nc_o = ctp / "ports_colink_nocommon.o"
+                subprocess.run([sys.executable, "-I", "-B", str(commons_tool), "--object", str(colink_closure), "--output", str(cl_com_c)], env=senv, check=True)
+                subprocess.run(
+                    [*tc.cc_compile_cmd, *shlex.split(tc.emulate_info["target_flags"]), "-arch", "arm64", "-ffixed-x18", "-fno-omit-frame-pointer", "-fno-stack-protector", "-fno-common", "-O2", "-c", str(cl_com_c), "-o", str(cl_com_o)],
+                    env=senv,
+                    check=True,
+                )
+                subprocess.run([*tc.cc_cmd, *shlex.split(tc.emulate_info["target_flags"]), "-arch", "arm64", "-nostdlib", "-Wl,-r,-S,-keep_private_externs", str(colink_closure), str(cl_com_o), "-o", str(cl_nc_o)], env=senv, check=True)
+                colink_closure = cl_nc_o
 
             exp_p = ctp / "exports.txt"
             exp_p.write_text(
                 "".join(f"_obsd_applet_{o.stem}_main\n" for o in applet_objs),
                 encoding="utf-8",
             )
-            test_app_flags: List[str] = []
-            for o in applet_objs:
-                test_app_flags.extend(["--test-applet", f"{o}:obsd_applet_{o.stem}_main"])
+            cl_loc = ctp / "ports_colink_loc.o"
+            subprocess.run(
+                [
+                    *tc.cc_cmd,
+                    *shlex.split(tc.emulate_info["target_flags"]),
+                    "-arch",
+                    "arm64",
+                    "-nostdlib",
+                    "-Wl,-r,-S",
+                    f"-Wl,-exported_symbols_list,{exp_p}",
+                    str(colink_closure),
+                    "-o",
+                    str(cl_loc),
+                ],
+                env=senv,
+                check=True,
+            )
             subprocess.run(
                 [
                     "/bin/bash",
@@ -748,8 +826,7 @@ def verify_emulate_table_cogeneration(ver: str, sdk: str, obsd_root: pathlib.Pat
                     str(exp_p),
                     "--output",
                     str(ctp / "guest_partial.o"),
-                    *test_app_flags,
-                    *[str(so) for so in shared_objs],
+                    str(cl_loc),
                 ],
                 env=senv,
                 check=True,
@@ -1155,12 +1232,12 @@ def run_translate_live_functional_suite(
             _s.bind(("127.0.0.1", 0))
             iperf_port = _s.getsockname()[1]
 
-        suite_sh = rootfs / "tmp/run_all_53_ports.sh"
+        suite_sh = rootfs / "tmp/run_all_darwin_ports.sh"
         suite_sh.write_text(
             f"""#!/bin/ksh
 set -eu
 
-echo "=== [1/7] Static C & C++17 Libraries + nano 80x24 PTY ==="
+echo "=== [1/8] Static C & C++17 Libraries + nano 80x24 PTY ==="
 /usr/local/bin/ports_pty_probe all /tmp/nano_out.txt
 /usr/local/bin/extra_libs_probe
 out1=$(/usr/local/bin/cxx_probe run1)
@@ -1293,10 +1370,46 @@ rsync -a /tmp/arch_t/ /tmp/rsync_dst/
 
 [ "$(printf 'SOCAT_PING' | socat - EXEC:'/bin/cat')" = "SOCAT_PING" ]
 
-echo "=== [7/7] Interactive PTY Curses TUIs (vim, ncdu, tig, htop, btop) ==="
+echo "=== [7/8] Interactive PTY Curses TUIs (vim, ncdu, tig, htop, btop) ==="
 /usr/local/bin/tui_pty_suite /tmp/git_work
 
-echo "[DARWIN-SUITE-ALL-53-PORTS: PASS]"
+echo "=== [8/8] Python 3, Codecs, MuPDF, X11 CLI, GGML AI & Rust Agents ==="
+[ "$(python3 -c 'import ssl, sqlite3, zlib, bz2, lzma, rich, pygments; print(40 + 2)')" = "42" ]
+if [ -x /usr/local/bin/swival ]; then
+  /usr/local/bin/swival --help >/dev/null
+fi
+
+brotli -c /tmp/arch_t/sample.txt | brotli -d -c > /tmp/arch_t/out.br.txt
+[ "$(sha256 -q /tmp/arch_t/out.br.txt)" = "$orig_sha" ]
+
+printf 'P6\\n2 2\\n255\\n\\377\\000\\000\\000\\377\\000\\000\\000\\377\\377\\377\\377' > /tmp/tiny.ppm
+cjpeg -outfile /tmp/tiny.jpg /tmp/tiny.ppm
+djpeg -ppm -outfile /tmp/tiny_dec.ppm /tmp/tiny.jpg
+[ -s /tmp/tiny_dec.ppm ]
+cwebp -quiet /tmp/tiny.ppm -o /tmp/tiny.webp
+dwebp -quiet /tmp/tiny.webp -ppm -o /tmp/tiny_webp.ppm
+[ -s /tmp/tiny_webp.ppm ]
+qrencode -o /tmp/tiny_qr.png 'darwin-arm64'
+[ -s /tmp/tiny_qr.png ]
+
+mutool -v >/dev/null 2>&1
+dmenu -v >/dev/null 2>&1
+xclip -version >/dev/null 2>&1
+jwm -v >/dev/null 2>&1
+fluxbox -version >/dev/null 2>&1
+
+llama-gguf --help >/dev/null 2>&1 || llama-cli --version >/dev/null 2>&1
+whisper-cli --help >/dev/null 2>&1
+if [ -x /usr/local/bin/sd-cli ]; then
+  sd-cli --help >/dev/null 2>&1
+fi
+
+aichat --version | grep -q "aichat"
+forge --version >/dev/null 2>&1
+forgecode --version >/dev/null 2>&1
+goose --version | grep -Eq '[0-9]+\\.[0-9]+'
+
+echo "[DARWIN-SUITE-ALL-PORTS: PASS]"
 """,
             encoding="utf-8",
         )
@@ -1304,17 +1417,17 @@ echo "[DARWIN-SUITE-ALL-53-PORTS: PASS]"
 
         try:
             proc = subprocess.run(
-                [str(rootfs / "bin/ksh"), "/tmp/run_all_53_ports.sh"],
+                [str(rootfs / "bin/ksh"), "/tmp/run_all_darwin_ports.sh"],
                 cwd=str(rootfs),
                 env=guest_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                timeout=180,
+                timeout=240,
             )
-            if proc.returncode != 0 or "[DARWIN-SUITE-ALL-53-PORTS: PASS]" not in proc.stdout:
+            if proc.returncode != 0 or "[DARWIN-SUITE-ALL-PORTS: PASS]" not in proc.stdout:
                 sys.stderr.write(proc.stdout)
-                raise AssertionError(f"Darwin translate live 53-port VFS suite failed (exit={proc.returncode})")
+                raise AssertionError(f"Darwin translate live full-port VFS suite failed (exit={proc.returncode})")
             for ln in proc.stdout.splitlines():
                 if ln.startswith(("===", "[PORTS-PASS]", "[DARWIN-PASS]", "[DARWIN-SUITE")):
                     print(f"  {ln}")

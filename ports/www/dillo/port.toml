@@ -1,5 +1,5 @@
 port = "www/dillo"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["converters/libiconv", "archivers/brotli", "graphics/jpeg", "graphics/png", "graphics/libwebp", "x11/fltk"]
 build_style = "gnu"
 use_gmake = true

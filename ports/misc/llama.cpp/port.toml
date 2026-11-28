@@ -1,18 +1,17 @@
 port = "misc/llama.cpp"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["devel/libggml", "net/curl"]
 build_style = "cmake"
 separate_build = true
 
-cflags = ["-msimd128"]
-cxxflags = ["-msimd128", "-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
+cxxflags = ["-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
 
 pre_configure = [
     "python3 -I \"$PORT_DIR/prepare_wasm.py\"",
 ]
 
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DLLAMA_USE_SYSTEM_GGML=ON",
     "-DLLAMA_BUILD_TESTS=OFF",
@@ -43,7 +42,6 @@ paths = [
 [versions."7.8"]
 cppflags = ["-DCURL_STATICLIB"]
 cxxflags = [
-    "-msimd128",
     "-D_LIBCPP_ENABLE_CXX17_REMOVED_CODECVT",
     "-U__cpp_lib_hardware_interference_size",
     "-include", "cerrno",
@@ -55,7 +53,7 @@ cxxflags = [
 ]
 ldflags = ["-lcurl", "-lzstd", "-lssl", "-lcrypto", "-lz"]
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DLLAMA_USE_SYSTEM_GGML=ON",
     "-DLLAMA_BUILD_TESTS=OFF",
@@ -69,7 +67,7 @@ cmake_args = [
 [versions."7.9"]
 ldflags = ["-lssl", "-lcrypto"]
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DLLAMA_USE_SYSTEM_GGML=ON",
     "-DLLAMA_BUILD_TESTS=OFF",
@@ -85,7 +83,7 @@ extract_only = ["llama.cpp-0.5.0.tar.gz"]
 wrksrc_subdir = "llama.cpp-0.5.0"
 ldflags = ["-lssl", "-lcrypto"]
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DLLAMA_USE_SYSTEM_GGML=ON",
     "-DLLAMA_BUILD_TESTS=OFF",
@@ -99,6 +97,14 @@ cmake_args = [
     "-DLLAMA_BUILD_IS_DEV=OFF",
     "-DLLAMA_BUILD_NUMBER=11146",
 ]
+
+[pals.emscripten]
+cflags = ["-msimd128"]
+cxxflags_append = ["-msimd128"]
+
+[pals.darwin]
+cflags = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cxxflags_append = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
 
 [[versions."8.0".applets]]
 sym = "llama"

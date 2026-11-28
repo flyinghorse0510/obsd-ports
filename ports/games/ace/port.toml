@@ -1,5 +1,5 @@
 port = "games/ace"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["graphics/png"]
 build_style = "gnu"
 use_gmake = true
@@ -18,7 +18,7 @@ configure_args = [
 ]
 
 post_configure = [
-    "host_png_cflags=$(/usr/bin/pkg-config --cflags libpng 2>/dev/null || true); sed -i.bak \"s|\\$(BUILD_CC) \\$(CFLAGS) \\$(CPPFLAGS) \\$(LDFLAGS)|\\$(BUILD_CC) -O2 $host_png_cflags|g\" \"$WRKBUILD/lib/Makefile\" && rm -f \"$WRKBUILD/lib/Makefile.bak\"",
+    "host_png_flags=\"\"; if [ -d /var/tmp/sonvori-xenocara/host-tools/prefix/include ]; then host_png_flags=\"-I/var/tmp/sonvori-xenocara/host-tools/prefix/include -L/var/tmp/sonvori-xenocara/host-tools/prefix/lib\"; elif command -v pkg-config >/dev/null 2>&1; then host_png_flags=$(env -u PKG_CONFIG_LIBDIR pkg-config --cflags --libs libpng 2>/dev/null || true); fi; sed -i.bak \"s|\\$(BUILD_CC) \\$(CFLAGS) \\$(CPPFLAGS) \\$(LDFLAGS)|\\$(BUILD_CC) -O2 $host_png_flags|g\" \"$WRKBUILD/lib/Makefile\" && rm -f \"$WRKBUILD/lib/Makefile.bak\"",
 ]
 
 post_install = [

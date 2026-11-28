@@ -1,5 +1,5 @@
 port = "fonts/zh-wqy-zenhei-ttf"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 build_style = "script"
 
 build_cmd = [

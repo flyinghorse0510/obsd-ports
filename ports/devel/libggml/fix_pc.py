@@ -16,6 +16,34 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--pre-configure":
                 s.replace("#if defined(__cpp_lib_hardware_interference_size)", "#if 0"),
                 encoding="utf-8",
             )
+    dl_cpp = wrksrc / "src/ggml-backend-dl.cpp"
+    if dl_cpp.is_file():
+        dl_cpp.write_text(
+            '#include "ggml-backend-dl.h"\n'
+            "dl_handle * dl_load_library(const fs::path &) { return nullptr; }\n"
+            "void * dl_get_sym(dl_handle *, const char *) { return nullptr; }\n"
+            'const char * dl_error() { return "dynamic backend loading disabled"; }\n',
+            encoding="utf-8",
+        )
+    dl_h = wrksrc / "src/ggml-backend-dl.h"
+    if dl_h.is_file():
+        ht = dl_h.read_text(encoding="utf-8")
+        if "dlclose(" in ht:
+            ht = ht.replace("dlclose(handle);", "(void)handle;")
+            dl_h.write_text(ht, encoding="utf-8")
+    reg_cpp = wrksrc / "src/ggml-backend-reg.cpp"
+    if reg_cpp.is_file():
+        rt = reg_cpp.read_text(encoding="utf-8")
+        orig_rt = rt
+        rt = rt.replace("dlclose(handle);", "(void)handle;")
+        rt = rt.replace(
+            "dl_handle * handle = dlopen(path.string().c_str(), RTLD_NOW | RTLD_LOCAL);",
+            "(void)path; dl_handle * handle = nullptr;",
+        )
+        rt = rt.replace("return dlsym(handle, name);", "(void)handle; (void)name; return nullptr;")
+        rt = rt.replace("const char *rslt = dlerror();", 'const char *rslt = "dynamic backend loading disabled";')
+        if rt != orig_rt:
+            reg_cpp.write_text(rt, encoding="utf-8")
     raise SystemExit(0)
 
 stage = pathlib.Path(sys.argv[1])

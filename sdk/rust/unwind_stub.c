@@ -140,6 +140,51 @@ backtrace_symbols_fd(void *const *addrlist, size_t len, int fd)
 	return 0;
 }
 
+OBSD_RUST_WEAK int
+dl_iterate_phdr(int (*callback)(void *, size_t, void *), void *data)
+{
+	(void)callback;
+	(void)data;
+	return 0;
+}
+
+/*
+ * Guest dlopen/dlsym/dlclose/dlerror stubs for `-C panic=abort` Rust crates (such as
+ * `libloading` in `goose`) that reference POSIX dynamic-loader entry points even when
+ * runtime plugin loading is unused. On `translate/darwin-macosx`, `obsd-rust-ld` passes
+ * `-Wl,-unexported_symbol,_dlopen,-unexported_symbol,_dlsym,...` during `user_partial`
+ * relocatable linking so guest calls resolve here while `libobsdc`'s Darwin PAL
+ * (`host_vm.c`) still binds `_dlsym` from `/usr/lib/libSystem.B.dylib`.
+ */
+OBSD_RUST_WEAK void *
+dlopen(const char *path, int mode)
+{
+	(void)path;
+	(void)mode;
+	return NULL;
+}
+
+OBSD_RUST_WEAK void *
+dlsym(void *handle, const char *symbol)
+{
+	(void)handle;
+	(void)symbol;
+	return NULL;
+}
+
+OBSD_RUST_WEAK int
+dlclose(void *handle)
+{
+	(void)handle;
+	return 0;
+}
+
+OBSD_RUST_WEAK char *
+dlerror(void)
+{
+	return (char *)"dynamic loading disabled by guest policy";
+}
+
 #if defined(OpenBSD) && (OpenBSD < 202610)
 /*
  * OpenBSD 8.0 introduced `getexecpath(2)`, which Rust 1.102+ `std::env::current_exe()`

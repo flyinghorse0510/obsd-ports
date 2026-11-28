@@ -1,5 +1,5 @@
 port = "graphics/libwebp"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["graphics/png", "graphics/jpeg", "graphics/giflib", "graphics/tiff"]
 build_style = "cmake"
 separate_build = true

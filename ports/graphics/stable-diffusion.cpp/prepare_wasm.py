@@ -125,6 +125,20 @@ def prepare_source() -> None:
                 osrc.replace("#if defined(__cpp_lib_hardware_interference_size)", "#if 0"),
                 encoding="utf-8",
             )
+    dl_cpp = wrksrc / "ggml/src/ggml-backend-dl.cpp"
+    if dl_cpp.is_file():
+        dl_cpp.write_text(
+            '#include "ggml-backend-dl.h"\n'
+            "dl_handle * dl_load_library(const fs::path &) { return nullptr; }\n"
+            "void * dl_get_sym(dl_handle *, const char *) { return nullptr; }\n"
+            'const char * dl_error() { return "dynamic backend loading disabled"; }\n',
+            encoding="utf-8",
+        )
+    dl_h = wrksrc / "ggml/src/ggml-backend-dl.h"
+    if dl_h.is_file():
+        ht = dl_h.read_text(encoding="utf-8")
+        if "dlclose(" in ht:
+            dl_h.write_text(ht.replace("dlclose(handle);", "(void)handle;"), encoding="utf-8")
 
     # Ensure 7.9 installs static ARCHIVE libstable-diffusion.a too
     top_cmake = wrksrc / "CMakeLists.txt"

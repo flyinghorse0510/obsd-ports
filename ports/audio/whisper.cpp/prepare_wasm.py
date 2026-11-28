@@ -102,6 +102,21 @@ def rewrite_main_entry(cpp_path: pathlib.Path, entry_name: str, extra_renames: d
 
 
 def prepare_source(wrksrc: pathlib.Path) -> None:
+    dl_cpp = wrksrc / "ggml/src/ggml-backend-dl.cpp"
+    if dl_cpp.is_file():
+        dl_cpp.write_text(
+            '#include "ggml-backend-dl.h"\n'
+            "dl_handle * dl_load_library(const fs::path &) { return nullptr; }\n"
+            "void * dl_get_sym(dl_handle *, const char *) { return nullptr; }\n"
+            'const char * dl_error() { return "dynamic backend loading disabled"; }\n',
+            encoding="utf-8",
+        )
+    dl_h = wrksrc / "ggml/src/ggml-backend-dl.h"
+    if dl_h.is_file():
+        ht = dl_h.read_text(encoding="utf-8")
+        if "dlclose(" in ht:
+            dl_h.write_text(ht.replace("dlclose(handle);", "(void)handle;"), encoding="utf-8")
+
     # Rename any non-static helper collisions across cli/server/bench/quantize
     rewrite_main_entry(
         wrksrc / "examples/cli/cli.cpp",

@@ -1,5 +1,5 @@
 port = "devel/py-click"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 only_versions = ["8.0"]
 depends = ["lang/python/3"]
 build_style = "script"

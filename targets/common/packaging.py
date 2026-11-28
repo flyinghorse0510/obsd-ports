@@ -356,3 +356,170 @@ def emit_port_packages(
 
     (pkg_dir / "index.tsv").write_text("\n".join(idx_rows) + "\n", encoding="utf-8")
     return built_pkgs
+
+
+def assemble_darwin_shared_ports_archive(
+    obsd_root: pathlib.Path,
+    openbsd_version: str,
+    backend: str,
+    sdk: str,
+    lane_dir: pathlib.Path,
+    stage_dir: pathlib.Path,
+    ot_mod: Any,
+) -> Optional[pathlib.Path]:
+    """
+    Pack shared multi-applet static port libraries from `stage/usr/local/lib/` into
+    `libobsdports-shared-{macos,iossim,ios}-<ver>.a` + `ports-shared-libs.json` +
+    `ports-shared-ctors.json` with zero `__mod_init_func`, zero `__thread_*` TLV,
+    zero `__TEXT,__gcc_except_tab`, and zero unbanked `__DATA` on `emulate`.
+    """
+    import json as _json
+    import shlex as _shlex
+    import subprocess as _sp
+    import sys as _sys
+    import tempfile as _tf
+
+    retype_dir = obsd_root / "tools/build/personalities/openbsd/backends/translate"
+    if str(retype_dir) not in _sys.path:
+        _sys.path.insert(0, str(retype_dir))
+    import retype_guest_initializers as rgi  # type: ignore
+
+    short_tag = {"macosx": "macos", "iphonesimulator": "iossim", "iphoneos": "ios"}[sdk]
+    out_ar = lane_dir / f"libobsdports-shared-{short_tag}-{openbsd_version}.a"
+    libs_json = lane_dir / "ports-shared-libs.json"
+    ctors_json = lane_dir / "ports-shared-ctors.json"
+    stage_lib_dir = stage_dir / "usr/local/lib"
+
+    archives: List[Tuple[str, pathlib.Path]] = []
+    present_names: Set[str] = set()
+    seen_inodes: Set[Tuple[int, int]] = set()
+    if stage_lib_dir.is_dir():
+        for stem in sorted(ot_mod.SHARED_PORT_LIBS):
+            cand = stage_lib_dir / f"lib{stem}.a"
+            if not cand.is_file():
+                continue
+            present_names.add(stem)
+            rp = cand.resolve()
+            st = rp.stat()
+            if (st.st_dev, st.st_ino) in seen_inodes:
+                continue
+            seen_inodes.add((st.st_dev, st.st_ino))
+            archives.append((stem, rp))
+
+    if not archives:
+        out_ar.unlink(missing_ok=True)
+        libs_json.unlink(missing_ok=True)
+        ctors_json.unlink(missing_ok=True)
+        return None
+
+    tc = ot_mod.DarwinToolchain(
+        openbsd_version=openbsd_version,
+        backend=backend,
+        sdk=sdk,
+        obsd_root=obsd_root,
+        stage_dir=stage_dir,
+    )
+    senv = tc.sanitized_env()
+    objcopy = tc.find_llvm_objcopy()
+    em_flags = _shlex.split(tc.emulate_info["target_flags"]) if backend == "emulate" else []
+    commons_tool = obsd_root / "tools/build/personalities/openbsd/backends/emulate/gen_guest_commons.py"
+
+    with _tf.TemporaryDirectory(prefix=f"obsd-ports-shared-darwin-{openbsd_version}-{sdk}-") as td:
+        pack_dir = pathlib.Path(td)
+        all_objs: List[pathlib.Path] = []
+        ctor_syms: List[str] = []
+        idx = 0
+
+        for tag, ar_p in archives:
+            safe_tag = re.sub(r"[^A-Za-z0-9_]+", "_", tag)
+            for u_str in ot_mod.unpack_ar_macho_objects(ar_p, pack_dir, f"{safe_tag}_{idx:05d}"):
+                dst = pathlib.Path(u_str)
+                idx += 1
+
+                if backend == "emulate":
+                    ot_mod.relocate_emulate_emutls_data(tc, dst, em_flags, senv)
+                    nm_m = _sp.check_output([*tc.nm_cmd, "-m", str(dst)], text=True, env=senv)
+                    if " (common) " in nm_m:
+                        com_c = pack_dir / f"com_{idx}.c"
+                        com_o = pack_dir / f"com_{idx}.o"
+                        merged_o = pack_dir / f"nc_{idx}_{dst.name}"
+                        _sp.run([_sys.executable, "-I", "-B", str(commons_tool), "--object", str(dst), "--output", str(com_c)], env=senv, check=True)
+                        _sp.run(
+                            [*tc.cc_compile_cmd, *em_flags, "-arch", "arm64", "-ffixed-x18", "-fno-omit-frame-pointer", "-fno-stack-protector", "-fno-common", "-O2", "-c", str(com_c), "-o", str(com_o)],
+                            env=senv,
+                            check=True,
+                        )
+                        _sp.run(
+                            [*tc.cc_cmd, *em_flags, "-arch", "arm64", "-nostdlib", "-Wl,-r,-S,-keep_private_externs", str(dst), str(com_o), "-o", str(merged_o)],
+                            env=senv,
+                            check=True,
+                        )
+                        com_c.unlink(missing_ok=True)
+                        com_o.unlink(missing_ok=True)
+                        merged_o.replace(dst)
+
+                mobj = rgi.read_object(str(dst), dst.name)
+                if mobj.terminator_sections():
+                    raise RuntimeError(f"forbidden __mod_term_func in {ar_p.name}({dst.name})")
+                tlv_secs = [f"{s.segname},{s.sectname}" for s in mobj.sections if s.sectname.startswith("__thread_")]
+                if tlv_secs:
+                    raise RuntimeError(f"forbidden Mach-O TLV section(s) in {ar_p.name}({dst.name}): {tlv_secs}")
+
+                if mobj.initializer_sections():
+                    ot_mod.retype_macho_init_section(tc, dst, pack_dir, slot="0099")
+                    local_ctors = ot_mod.extract_and_expose_retyped_ctors(dst, objcopy, senv)
+                    redef_args: List[str] = []
+                    for lc in dict.fromkeys(local_ctors):
+                        global_c = f"__obsd_ports_lib_ctor_{len(ctor_syms)}"
+                        redef_args.extend(["--redefine-sym", f"_{lc}=_{global_c}"])
+                        ctor_syms.append(global_c)
+                    if redef_args:
+                        _sp.run([str(objcopy), *redef_args, str(dst)], env=senv, check=True)
+                    mobj = rgi.read_object(str(dst), dst.name)
+
+                if any(s.segname == "__TEXT" and s.sectname == "__gcc_except_tab" for s in mobj.sections):
+                    et_o = pack_dir / f"et_{idx}_{dst.name}"
+                    _sp.run(
+                        [
+                            *tc.cc_cmd,
+                            *em_flags,
+                            "-arch",
+                            "arm64",
+                            "-nostdlib",
+                            "-Wl,-r,-S,-keep_private_externs,-rename_section,__TEXT,__gcc_except_tab,__TEXT,__const",
+                            str(dst),
+                            "-o",
+                            str(et_o),
+                        ],
+                        env=senv,
+                        check=True,
+                    )
+                    et_o.replace(dst)
+                    mobj = rgi.read_object(str(dst), dst.name)
+
+                if backend == "emulate":
+                    unbanked = [
+                        f"{s.segname},{s.sectname}({s.size}B)"
+                        for s in mobj.sections
+                        if s.segname == "__DATA" and s.sectname in ("__data", "__bss", "__common") and s.size > 0
+                    ]
+                    if unbanked:
+                        raise RuntimeError(f"unbanked __DATA in {ar_p.name}({dst.name}): {unbanked}")
+
+                all_objs.append(dst)
+
+        tmp_ar = out_ar.with_suffix(f".{os.getpid()}.a.tmp")
+        tmp_ar.unlink(missing_ok=True)
+        for start in range(0, len(all_objs), 250):
+            batch = [str(p) for p in all_objs[start : start + 250]]
+            _sp.run([*tc.ar_cmd, "-rcs", str(tmp_ar), *batch], env=senv, check=True)
+        tmp_ar.replace(out_ar)
+
+    libs_json.write_text(_json.dumps(sorted(present_names), indent=2) + "\n", encoding="utf-8")
+    ctors_json.write_text(_json.dumps(ctor_syms, indent=2) + "\n", encoding="utf-8")
+    sz_mb = out_ar.stat().st_size / (1024 * 1024)
+    print(
+        f"[package/{openbsd_version}/{backend}/darwin-{sdk}] assembled {out_ar.name}: {sz_mb:.2f} MiB "
+        f"({len(archives)} shared archives, {len(all_objs)} objects, {len(ctor_syms)} wrapped ctors)"
+    )
+    return out_ar

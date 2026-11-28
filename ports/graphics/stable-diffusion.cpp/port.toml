@@ -1,5 +1,5 @@
 port = "graphics/stable-diffusion.cpp"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 only_versions = ["7.9", "8.0"]
 build_style = "cmake"
 separate_build = true
@@ -10,15 +10,14 @@ skip_vendor_patches = [
     "patch-ggml_src_ggml-backend-reg_cpp",
 ]
 
-cflags = ["-msimd128"]
-cxxflags = ["-msimd128", "-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
+cxxflags = ["-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
 
 pre_configure = [
     "python3 -I \"$PORT_DIR/prepare_wasm.py\"",
 ]
 
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DSD_BUILD_SHARED_LIBS=OFF",
     "-DSD_BUILD_SHARED_GGML_LIB=OFF",
@@ -64,3 +63,12 @@ wrksrc_subdir = "stable-diffusion.cpp-master-537-545fac4"
 [versions."8.0"]
 wrksrc_subdir = "stable-diffusion.cpp-master-899-28b454b"
 skip_distfiles = ["5bf12267eea773a32fcf4949de52b0add158a8d5.tar.gz"]
+
+[pals.emscripten]
+cflags = ["-msimd128"]
+cxxflags_append = ["-msimd128"]
+
+[pals.darwin]
+cflags = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cxxflags_append = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cmake_args_append = ["-DGGML_CPU_ARM_ARCH=armv8-a"]

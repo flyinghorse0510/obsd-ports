@@ -59,9 +59,9 @@ if str(REPO_ROOT / "tools") not in sys.path:
 import build_ports as bp  # type: ignore
 
 EXPECTED_TOTAL_PORTS: Dict[str, int] = {
-    "7.8": 66,
-    "7.9": 67,
-    "8.0": 80,
+    "7.8": 84,
+    "7.9": 85,
+    "8.0": 98,
 }
 
 EXTRA_PORT_SPECS: Dict[str, Dict[str, Any]] = {
@@ -829,10 +829,10 @@ env = { L6 = "8.0_emulate_darwin", OVER = "matrix_top" }
                     pal=pal,
                     section="extra",
                 )
-                if backend == "emulate":
+                if backend == "emulate" or (backend, pal) == ("translate", "darwin"):
                     assert len(r_loaded["applets"]) == 1, f"[{ver} {backend}/{pal}] expected 1 applet for {extra_port}"
                 else:
-                    assert r_loaded["applets"] == [], f"[{ver} {backend}/{pal}] expected 0 applets on translate for {extra_port}"
+                    assert r_loaded["applets"] == [], f"[{ver} {backend}/{pal}] expected 0 applets on translate/{pal} for {extra_port}"
 
             extra_recs = bp.discover_recipes(
                 ver,
@@ -842,7 +842,7 @@ env = { L6 = "8.0_emulate_darwin", OVER = "matrix_top" }
                 include_cross_section_deps=False,
             )
             all_recs = bp.discover_recipes(ver, backend=backend, pal=pal, section="all")
-            if (backend, pal) == ("emulate", "emscripten"):
+            if (backend, pal) in (("emulate", "emscripten"), ("emulate", "darwin"), ("translate", "darwin")):
                 found_ports = [r["port"] for r in extra_recs]
                 assert found_ports == ["devel/forgecode", "devel/goose", "misc/aichat"], (
                     f"[{ver} {backend}/{pal}] unexpected extra recipes: {found_ports}"
@@ -850,8 +850,6 @@ env = { L6 = "8.0_emulate_darwin", OVER = "matrix_top" }
                 assert len(all_recs) == EXPECTED_TOTAL_PORTS[ver], (
                     f"[{ver} {backend}/{pal}] expected {EXPECTED_TOTAL_PORTS[ver]} total recipes, got {len(all_recs)}"
                 )
-            elif pal == "darwin":
-                assert len(all_recs) == 53, f"[{ver} {backend}/darwin] expected 53 Darwin ports, got {len(all_recs)}"
 
             tinfo = json.loads(
                 subprocess.check_output(

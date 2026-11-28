@@ -1,5 +1,5 @@
 port = "devel/py-prompt_toolkit"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["lang/python/3", "devel/py-wcwidth", "textproc/py-pygments"]
 build_style = "script"
 

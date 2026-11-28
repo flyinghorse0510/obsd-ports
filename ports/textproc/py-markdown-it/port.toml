@@ -1,5 +1,5 @@
 port = "textproc/py-markdown-it"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["lang/python/3", "textproc/py-mdurl"]
 build_style = "script"
 

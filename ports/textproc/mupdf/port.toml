@@ -1,5 +1,5 @@
 port = "textproc/mupdf"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 build_style = "make"
 use_gmake = true
 
@@ -8,7 +8,7 @@ pre_configure = [
 ]
 
 build_cmd = [
-    "gmake -j\"$JOBS\" CC=\"$CC\" CXX=\"$CXX\" AR=\"$AR\" CC_FOR_BUILD=clang USE_SYSTEM_LIBS=no shared=no build=release HAVE_OBJCOPY=no HAVE_GLUT=no HAVE_CURL=no HAVE_LEPTONICA=no HAVE_TESSERACT=no HAVE_MUJS=no mujs=no HAVE_X11=yes X11_CFLAGS=\"-I/usr/X11R6/include\" X11_LIBS=\"-L/usr/X11R6/lib -lX11 -lXext -lXrandr\" SYS_X11_CFLAGS=\"-I/usr/X11R6/include\" SYS_X11_LIBS=\"-L/usr/X11R6/lib -lX11 -lXext -lXrandr\" XCFLAGS=\"$CFLAGS -I/usr/X11R6/include\" LDFLAGS=\"$LDFLAGS -L/usr/X11R6/lib\" prefix=/usr/local mandir=/usr/local/man build/release/mutool build/release/mupdf-x11",
+    "gmake -j\"$JOBS\" CC=\"$CC\" CXX=\"$CXX\" AR=\"$AR\" RANLIB=\"$RANLIB\" USE_ARGUMENT_FILE=no CC_FOR_BUILD=clang USE_SYSTEM_LIBS=no shared=no build=release HAVE_OBJCOPY=no HAVE_GLUT=no HAVE_CURL=no HAVE_LEPTONICA=no HAVE_TESSERACT=no HAVE_MUJS=no mujs=no HAVE_X11=yes X11_CFLAGS=\"-I/usr/X11R6/include\" X11_LIBS=\"-L/usr/X11R6/lib -lX11 -lXext -lXrandr\" SYS_X11_CFLAGS=\"-I/usr/X11R6/include\" SYS_X11_LIBS=\"-L/usr/X11R6/lib -lX11 -lXext -lXrandr\" XCFLAGS=\"$CFLAGS -I/usr/X11R6/include\" LDFLAGS=\"$LDFLAGS -L/usr/X11R6/lib\" prefix=/usr/local mandir=/usr/local/man build/release/mutool build/release/mupdf-x11",
     "printf '%s\\n' '#include <string.h>' 'int mupdf_x11_app_main(int argc, char **argv);' 'int mutool_app_main(int argc, char **argv);' 'int main(int argc, char **argv) {' '    const char *p = (argc > 0 && argv && argv[0]) ? argv[0] : \"mupdf\";' '    const char *b = strrchr(p, 47);' '    b = b ? (b + 1) : p;' '    return (strcmp(b, \"mutool\") == 0) ? mutool_app_main(argc, argv) : mupdf_x11_app_main(argc, argv);' '}' > \"$WRKSRC/build/release/mupdf_multicall.c\"",
     "$CC $CFLAGS -DNDEBUG -DHAVE_PTHREAD -DFZ_ENABLE_JS=0 -I\"$WRKSRC/include\" -I\"$WRKSRC/platform/x11\" -I/usr/X11R6/include -Dmain=mupdf_x11_app_main -c \"$WRKSRC/platform/x11/x11_main.c\" -o \"$WRKSRC/build/release/x11_main_mc.o\"",
     "$CC $CFLAGS -DNDEBUG -DHAVE_PTHREAD -DFZ_ENABLE_JS=0 -I\"$WRKSRC/include\" -Dmain=mutool_app_main -c \"$WRKSRC/source/tools/mutool.c\" -o \"$WRKSRC/build/release/mutool_mc.o\"",

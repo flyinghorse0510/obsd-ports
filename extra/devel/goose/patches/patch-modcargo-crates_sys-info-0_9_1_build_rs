@@ -1,0 +1,15 @@
+Use `CARGO_CFG_TARGET_OS` instead of splitting `TARGET` on `-` so custom OpenBSD
+Mach-O target specs (`aarch64-openbsd-darwin`, `aarch64-apple-ios-sim`,
+`aarch64-apple-ios`) select `c/openbsd.c` instead of `c/darwin.c`.
+--- modcargo-crates/sys-info-0.9.1/build.rs.orig
++++ modcargo-crates/sys-info-0.9.1/build.rs
+@@ -4,7 +4,8 @@ use std::env;
+ 
+ fn main() {
+     let target = env::var("TARGET").unwrap();
+-    let target_os = target.split('-').nth(2).unwrap();
++    let cfg_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
++    let target_os = if !cfg_os.is_empty() { cfg_os.as_str() } else { target.split('-').nth(2).unwrap() };
+ 
+     let mut builder = cc::Build::new();
+     match target_os {

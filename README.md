@@ -33,25 +33,39 @@ All build outputs isolate cleanly under `build/openbsd/<OPENBSD_VERSION>/<COMPAT
   - `$LIBOBSDCOMPAT_ROOT/build/wasm-<v>/include-root-<v>/` and `libobsdc-wasm-<v>.a` (`make -C $LIBOBSDCOMPAT_ROOT COMPAT_BACKEND=emulate COMPAT_PAL=emscripten OPENBSD_VERSION=<v> wasm-guest`),
   - `$LIBOBSDCOMPAT_ROOT/build/wasm-<v>/libobsd-wasm-host-<v>.a` for `make check` / `merge_wasm_guest.py` (`wasm-host`).
 
-  `make build`/`package` stop with the exact missing paths and the command to produce them. Port stamps fold in a content digest of `sdk/`, `include-root-<v>` and the emsdk release, so a libobsdcompat header change rebuilds dependent ports instead of leaving stale objects. From sonvori-terminal the per-release order is `make web-wasm RELEASE=<v> WEB_WASM_ARGS=--without-ports` → `make web-ports RELEASE=<v>` → `make web-wasm RELEASE=<v>`.
+  `make build`/`package` stop with the exact missing paths and the command to produce them. On both WASM64 and Darwin (`emulate/darwin` & `translate/darwin`), X11/GUI ports (`x11/*`, `devel/fox`, `textproc/mupdf`, `www/dillo`, `www/links`, `games/ace`) also consume the out-of-tree Xenocara X11R6 + static Mesa 25.0.7 `softpipe` SDK (`OBSD_X11_BUILD_DIR`, defaulting to `/var/tmp/sonvori-xenocara/build-<rel>` on WASM64 and `/var/tmp/sonvori-xenocara/build-darwin/<rel>/<backend>-darwin-<sdk>` on Darwin). Port stamps fold in a content digest of `sdk/`, `include-root-<v>`, the active Xenocara SDK, and the compiler toolchain, so a `libobsdcompat` or Xenocara header change rebuilds dependent ports instead of leaving stale objects.
 
-## Built & Verified Ports Catalog (80 WASM64 Ports on OpenBSD 8.0, 67 on 7.9, 66 on 7.8; 53 Darwin Ports across 7.8–8.0)
+## Built & Verified Ports Catalog (98 Ports on OpenBSD 8.0, 85 on 7.9, 84 on 7.8 — 100% Parity Across WASM64 & Darwin)
 
-All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-cargo` (including native WASM64 C++17/23 `libc++.a` + `libc++abi.a` with `-fwasm-exceptions`, WASM `-msimd128` quantized tensor kernels, hermetic `-Z build-std=std,panic_abort` Rust WASM64 OpenBSD LP64 cross-compilation, and per-exec constructor/`thread_local!` banking) into **82 localized WASM64 applet closures** on OpenBSD `8.0` and `7.9` (**81** on `7.8`; **239** command paths on `8.0`, **235** command paths on `7.9` and `7.8`) plus pure-Python site-packages, console scripts, static `.a` developer libraries, headers, `pkg-config` `.pc` metadata, completions, configs, and manual pages:
+All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-cargo` across WASM64 (`emulate/emscripten`) and Darwin arm64 Mach-O (`translate/darwin` `macosx` & `emulate/darwin` `iphonesimulator`/`iphoneos`), including native C++17/23 `libc++.a` + `libc++abi.a`, WASM `-msimd128` & ARM64 NEON quantized tensor kernels, hermetic `-Z build-std=std,panic_abort` Rust cross-compilation (`wasm64-unknown-openbsd` + `aarch64-apple-{darwin,ios-sim,ios}`), `B_lib` shared static archive deduplication (`libobsdports-shared-*`), and per-exec constructor/`thread_local!` banking (`ObsdGuestBankPass` on `emulate/darwin`) into **132 localized applet closures** on OpenBSD `8.0` (**130** on `7.9`, **129** on `7.8`; **189/183/179** static paths plus dynamic `coreutils` `g*` & `mupdf`/`mutool` multi-call aliases), pure-Python site-packages, static `.a` developer libraries, headers, `pkg-config` `.pc` metadata, fonts, completions, configs, and manual pages:
 
 | Category & Port | OpenBSD 7.8 | OpenBSD 7.9 | OpenBSD 8.0 | Exported Applets, Wrappers & Static Libraries |
 | :--- | :--- | :--- | :--- | :--- |
 | **AI Inference, Speech, Diffusion & Coding Agents** | | | | |
-| `devel/libggml` | `0.9.4` | `0.9.11` | `0.25.3p0` | `libggml.a`, `libggml-cpu.a`, `libggml-base.a`, `ggml.pc` (WASM64 `-msimd128` quantized matmul kernels) |
+| `devel/libggml` | `0.9.4` | `0.9.11` | `0.25.3p0` | `libggml.a`, `libggml-cpu.a`, `libggml-base.a`, `ggml.pc` (WASM64 `-msimd128` & ARM64 NEON quantized matmul kernels) |
 | `misc/llama.cpp` | `0.0.6641` | `0.0.8631` | `0.5.0` | `llama`, `llama-cli`, `llama-server`, `llama-simple-chat`, `llama-embedding`, `llama-quantize`, `llama-gguf`, `llama-bench` (+ `llama-completion`, `llama-perplexity`, `llama-fit-params`, `llama-batched-bench`, 70-asset Agentic/MCP WebUI & C++ MCP Client on `8.0`), `libllama.a`, auto VFS `mmap` fallback |
 | `audio/whisper.cpp` | `1.7.6` | `1.8.4` | `1.9.4` | `whisper`, `whisper-cli`, `whisper-server`, `whisper-bench`, `whisper-quantize`, `whisper.cpp-download-ggml-model`, `libwhisper.a` |
-| `graphics/stable-diffusion.cpp` | — | `0.0.537545fac4` | `0.0.899` | `sd`, `sd-cli`, `sd-server`, `libstable-diffusion.a` (`-msimd128`) |
+| `graphics/stable-diffusion.cpp` | — | `0.0.537545fac4` | `0.0.899` | `sd`, `sd-cli`, `sd-server`, `libstable-diffusion.a` (`-msimd128` / ARM64 NEON) |
 | `devel/swival` | — | — | `1.0.37` | `swival` autonomous coding agent (`--repl` `prompt_toolkit` + `rich` TUI, OpenAI/Anthropic/Gemini/`llama-server` SSE tool loops, `tiktoken`, `litellm`, `--serve` A2A server) |
 | `extra/devel/goose` | `1.60.2` | `1.60.2` | `1.60.2` | `goose` (`block/goose` 100% JIT-free Rust AI agent: `developer` tools, `boa_engine` JS `code-mode`, MCP, SQLite `sessions.db`) |
 | `extra/devel/forgecode` | `2.14.0` | `2.14.0` | `2.14.0` | `forge`, `forgecode` (`antinomyhq/forge` 100% JIT-free Rust coding agent: `read`/`fs_search`/`write`/`patch`/`shell`, zsh plugin/theme, SQLite `.forge.db`) |
 | `extra/misc/aichat` | `0.30.0` | `0.30.0` | `0.30.0` | `aichat` (`sigoden/aichat` 100% JIT-free Rust LLM CLI: SSE chat, `-e` shell assistant, `--session`, `hnsw_rs` `--rag`, `--agent`, PTY `--repl`, `--serve` Playground/Arena WebUI) |
+| **X11 Desktop, GUI Toolkits, Document Viewers, Fonts & Games** | | | | |
+| `x11/dmenu` | `5.3` | `5.4` | `5.4` | `dmenu`, `stest`, `dmenu_path`, `dmenu_run` suckless X11 dynamic launcher |
+| `x11/st` | `0.9.2` | `0.9.3` | `0.9.3` | `st` suckless Xft/fontconfig X11 terminal emulator |
+| `x11/xclip` | `0.13` | `0.13` | `0.13` | `xclip`, `xclip-copyfile`, `xclip-cutfile`, `xclip-pastefile` X11 clipboard CLI |
+| `x11/fluxbox` | `1.3.7` | `1.3.7` | `1.3.7` | `fluxbox`, `fbsetroot`, `fbsetbg`, `fbrun`, `fluxbox-remote`, `fluxbox-update_configs`, `startfluxbox` C++ X11 window manager + styles |
+| `x11/jwm` | `2.4.6` | `2.4.6` | `2.4.6` | `jwm` lightweight X11 window manager + `/etc/system.jwmrc` |
+| `x11/fltk` | `1.3.9` | `1.3.9` | `1.3.11` | `fluid`, `fltk-config`, `libfltk*.a` (Xft + Mesa Softpipe GLX `libfltk_gl.a`) |
+| `devel/fox` | `1.6.59` | `1.6.59` | `1.6.59` | `adie`, `PathFinder`, `calculator`, `shutterbug`, `reswrap`, `libFOX-1.6.a`, `libCHART-1.6.a` |
+| `x11/xfe` | `1.46.2` | `1.46.2` | `2.1.11` | `xfe`, `xfi`, `xfp`, `xfv`, `xfw` (+ `xfd` on `8.0`) FOX X11 file manager, editor & image/package viewers |
+| `www/dillo` | `3.2.0` | `3.2.0` | `3.3.0` | `dillo`, `dillo-install-hyphenation`, `dpid`, `dpidc` + FLTK graphical HTML/CSS/TLS browser & DPI plugins |
+| `textproc/mupdf` | `1.26.10` | `1.27.2` | `1.28.5` | Unified multi-call `mupdf` (`mupdf-x11` viewer) + `mutool` + `muraster` PDF/EPUB/XPS suite |
+| `games/ace` | `1.4` | `1.4` | `1.4` | `canfield`, `freecell`, `golf`, `mastermind`, `merlin`, `minesweeper`, `pegged`, `solitaire`, `taipei`, `taipedit`, `thornq` (`ace-*` X11 card/puzzle suite) |
+| `fonts/terminus-font` | `4.49.1` | `4.49.1` | `4.49.1` | Terminus crisp X11 bitmap fonts (`.pcf.gz`) |
+| `fonts/zh-wqy-zenhei-ttf` | `0.9.45` | `0.9.45` | `0.9.45` | WenQuanYi Zen Hei CJK TrueType/TTC font (`wqy-zenhei.ttc`) |
 | **Python 3 & Pure-Python Ecosystem** | | | | |
-| `lang/python/3` | `3.12.11` | `3.13.13` | `3.14.7` | `python3.{12,13,14}`, `python3`, `python`, `pydoc3` (static WASM64 CPython: LibreSSL `ssl`/`hashlib`, `sqlite3`, `asyncio`, `subprocess`, `pty`/`termios`, `readline`, `curses`, `zlib`/`bz2`/`lzma`, `pyexpat`) |
+| `lang/python/3` | `3.12.11` | `3.13.13` | `3.14.7` | `python3.{12,13,14}`, `python3`, `python`, `pydoc3` (static WASM64 & Darwin CPython: LibreSSL `ssl`/`hashlib`, `sqlite3`, `asyncio`, `subprocess`, `pty`/`termios`, `readline`, `curses`, `zlib`/`bz2`/`lzma`, `pyexpat`) |
 | `devel/py-wcwidth` | `0.2.14` | `0.6.0` | `0.8.3` | `wcwidth` Unicode terminal display widths |
 | `devel/py-prompt_toolkit` | `3.0.51` | `3.0.52` | `3.0.52` | `prompt_toolkit` interactive terminal prompts & REPLs |
 | `textproc/py-mdurl` | `0.1.2` | `0.1.2` | `0.1.2` | `mdurl` URL utilities for Markdown parsers |
@@ -93,7 +107,7 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | `sysutils/neofetch` | `7.1.0p0` | `7.1.0p0` | `7.1.0p0` | `neofetch` Bash system information tool |
 | `sysutils/ncdu` | `1.22` | `1.22` | `1.22` | `ncdu` curses disk usage analyzer |
 | **Search, Text, XML & Markdown** | | | | |
-| `sysutils/ugrep` | `7.4.2` | `7.6.0` | `7.8.3` | `ugrep`, `ug`, `ugrep-indexer`, `ug+`/`ugrep+` (WASM64 C++ + PCRE2 + `-z` archive search) |
+| `sysutils/ugrep` | `7.4.2` | `7.6.0` | `7.8.3` | `ugrep`, `ug`, `ugrep-indexer`, `ug+`/`ugrep+` (WASM64 & Darwin C++ + PCRE2 + `-z` archive search) |
 | `textproc/the_silver_searcher` | `2.2.0` | `2.2.0` | `2.2.0` | `ag` |
 | `sysutils/ggrep` | `3.11` | `3.11` | `3.11` | `ggrep`, `gegrep`, `gfgrep` (PCRE2) |
 | `textproc/gsed` | `4.9` | `4.9` | `4.9` | `gsed` |
@@ -106,11 +120,12 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | **Networking, Web & Sync** | | | | |
 | `net/curl` | `8.16.0` | `8.19.0` | `8.22.0` | `curl`, `wcurl`, `libcurl.a` (LibreSSL + `/etc/ssl/cert.pem` + zlib + zstd) |
 | `net/wget` | `1.25.0` | `1.25.0` | `1.25.0` | `wget`, `/usr/local/etc/wgetrc` (`ca_certificate = /etc/ssl/cert.pem`) |
-| `www/links` | `1.03` | `1.03` | `1.03` | `links` text web browser (TLS SNI + `/etc/ssl/cert.pem` verification) |
+| `www/links` | `1.03` (`links+` `2.30`) | `1.03` (`links+` `2.30`) | `1.03` (`links+` `2.30`) | `links` text & X11 graphical (`-g`) web browser (TLS SNI + `/etc/ssl/cert.pem`) |
 | `net/rsync` | `3.4.1` | `3.4.1` | `3.5.1` | `rsync`, `rsync-ssl` (zstd + lz4 + xxh3 + iconv) |
 | `net/socat` | `1.7.4.1` | `1.7.4.1` | `1.7.4.1` | `socat`, `procan`, `filan` |
 | `net/iperf3` | `3.18` | `3.20` | `3.20` | `iperf3`, `libiperf.a` |
 | **Archivers & Checksums** | | | | |
+| `archivers/brotli` | `1.0.9` | `1.2.0` | `1.2.0` | `brotli`, `libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a` |
 | `archivers/bzip2` | `1.0.8` | `1.0.8` | `1.0.8` | `bzip2`, `bunzip2`, `bzcat`, `bzip2recover`, `bzgrep`, `libbz2.a` |
 | `archivers/xz` | `5.8.1` | `5.8.3` | `5.8.4` | `xz`, `unxz`, `xzcat`, `lzma`, `unlzma`, `lzcat`, `xzgrep`, `liblzma.a` |
 | `archivers/zstd` | `1.5.7` | `1.5.7` | `1.5.7` | `zstd`, `unzstd`, `zstdcat`, `zstdgrep`, `zstdmt`, `libzstd.a` |
@@ -129,6 +144,10 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | `sysutils/pv` | `1.9.34` | `1.10.5` | `1.12.0` | `pv` |
 | `sysutils/entr` | `5.7` | `5.7` | `5.8` | `entr` (`kqueue` + VFS `stat` fallback) |
 | `graphics/png` | `1.6.50` | `1.6.58` | `1.6.59` | `libpng.a`, `libpng16.a` |
+| `graphics/giflib` | `5.2.2` | `5.2.2` | `6.1.3` | `gif2rgb`, `gifbuild`, `gifclrmp`, `giffix`, `giftext`, `giftool`, `libgif.a` |
+| `graphics/jpeg` | `3.1.2` | `3.1.4.1` | `3.2.0` | `cjpeg`, `djpeg`, `jpegtran`, `rdjpgcom`, `wrjpgcom`, `tjbench`, `libjpeg.a`, `libturbojpeg.a` |
+| `graphics/libwebp` | `1.6.0` | `1.6.0` | `1.6.0` | `cwebp`, `dwebp`, `gif2webp`, `img2webp`, `webpinfo`, `webpmux`, `libwebp*.a`, `libsharpyuv.a` |
+| `graphics/tiff` | `4.7.1` | `4.7.1` | `4.7.2` | `tiffcp`, `tiffdump`, `tiffinfo`, `tiffmedian`, `tiffset`, `tiffsplit`, `ppm2tiff`, `libtiff.a` |
 | `graphics/libqrencode` | `4.1.1` | `4.1.1` | `4.1.1` | `qrencode`, `libqrencode.a` |
 
 ## Quickstart & Top-Level Make Targets
@@ -160,10 +179,12 @@ make package OPENBSD_VERSION=8.0
 make package OPENBSD_VERSION=7.9
 make package OPENBSD_VERSION=7.8
 
-# Run SDK + full 66/67/80-port WASM64 verification suites (Wave-1..Wave-5 Extra AI Agents)
+# Run SDK + full 84/85/98-port WASM64 & Darwin verification suites (Wave-1..Wave-5 Extra AI Agents)
 make check OPENBSD_VERSION=8.0
 make check OPENBSD_VERSION=7.9
 make check OPENBSD_VERSION=7.8
+make check COMPAT_BACKEND=translate COMPAT_PAL=darwin COMPAT_SDK=macosx OPENBSD_VERSION=8.0
+make check COMPAT_BACKEND=emulate COMPAT_PAL=darwin COMPAT_SDK=iphonesimulator OPENBSD_VERSION=8.0
 make check SECTION=extra OPENBSD_VERSION=8.0
 
 # Run vendor immutability, extra ports anatomy, Make hierarchy, layout, and 15-cell matrix seam audits

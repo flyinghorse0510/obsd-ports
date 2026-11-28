@@ -1,5 +1,5 @@
 port = "devel/fox"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["archivers/bzip2", "graphics/jpeg", "graphics/png", "graphics/tiff"]
 build_style = "gnu"
 use_gmake = true
@@ -35,7 +35,7 @@ configure_args = [
 
 post_configure = [
     "clang -x c++ -O2 -fno-exceptions -fno-rtti \"$WRKSRC/utils/reswrap.cpp\" -o \"$WRKBUILD/.host-reswrap\"",
-    "for mf in \"$WRKBUILD\"/*/Makefile \"$WRKBUILD/Makefile\"; do if [ -f \"$mf\" ]; then sed -i.bak -e \"s|^RESWRAP[[:space:]]*=.*|RESWRAP = $WRKBUILD/.host-reswrap|g\" -e \"s|\\.\\./utils/reswrap|$WRKBUILD/.host-reswrap|g\" -e \"s|\\$(top_builddir)/utils/reswrap|$WRKBUILD/.host-reswrap|g\" \"$mf\" && rm -f \"$mf.bak\"; fi; done",
+    "for mf in \"$WRKBUILD\"/*/Makefile \"$WRKBUILD/Makefile\"; do if [ -f \"$mf\" ]; then sed -i.bak -e \"s|^RESWRAP[[:space:]]*=.*|RESWRAP = $WRKBUILD/.host-reswrap|g\" -e \"s|\\.\\./utils/reswrap|$WRKBUILD/.host-reswrap|g\" -e \"s|\\$(top_builddir)/utils/reswrap|$WRKBUILD/.host-reswrap|g\" -e \"s|-ffast-math||g\" -e \"s|-fexpensive-optimizations||g\" -e \"s|-fomit-frame-pointer||g\" \"$mf\" && rm -f \"$mf.bak\"; fi; done",
 ]
 
 post_install = [

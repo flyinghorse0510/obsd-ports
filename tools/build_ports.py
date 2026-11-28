@@ -1367,9 +1367,8 @@ def resolve_xenocara_build_dir(
     backend: str,
     pal: str,
     explicit_dir: str = "",
+    sdk: str = "",
 ) -> Optional[pathlib.Path]:
-    if backend != "emulate" or pal != "emscripten":
-        return None
     raw = (
         explicit_dir.strip()
         or os.environ.get("XENOCARA_BUILD_DIR", "").strip()
@@ -1377,14 +1376,31 @@ def resolve_xenocara_build_dir(
     )
     if raw.lower() in ("none", "off", "0", "false"):
         return None
-    if raw:
-        p = pathlib.Path(raw).resolve()
-        if not (p / "libobsdx11-libs.json").is_file():
-            die(f"invalid Xenocara build dir {p}: missing libobsdx11-libs.json")
-        return p
-    default_p = pathlib.Path("/var/tmp/sonvori-xenocara/build") / openbsd_version
-    if (default_p / "libobsdx11-libs.json").is_file():
-        return default_p.resolve()
+    if pal == "emscripten":
+        if backend != "emulate":
+            return None
+        if raw:
+            p = pathlib.Path(raw).resolve()
+            if not (p / "libobsdx11-libs.json").is_file():
+                die(f"invalid Xenocara build dir {p}: missing libobsdx11-libs.json")
+            return p
+        default_p = pathlib.Path("/var/tmp/sonvori-xenocara/build") / openbsd_version
+        if (default_p / "libobsdx11-libs.json").is_file():
+            return default_p.resolve()
+        return None
+    if pal == "darwin":
+        resolved_sdk = resolve_lane_sdk("darwin", backend, sdk)
+        lane_sub = f"{backend}-darwin-{resolved_sdk}"
+        if raw:
+            p = pathlib.Path(raw).resolve()
+            for cand in (p, p / lane_sub, p / openbsd_version / lane_sub):
+                if (cand / "libobsdx11-libs.json").is_file():
+                    return cand.resolve()
+            die(f"invalid Darwin Xenocara build dir {p}: missing libobsdx11-libs.json (checked {lane_sub})")
+        default_d = pathlib.Path("/var/tmp/sonvori-xenocara/build-darwin") / openbsd_version / lane_sub
+        if (default_d / "libobsdx11-libs.json").is_file():
+            return default_d.resolve()
+        return None
     return None
 
 
@@ -1490,6 +1506,10 @@ def toolchain_digest(
                 ident = obsd_root / f"build/openbsd-boundary/obj-{openbsd_version}-kern-gate-emulate-{sdk}/.object-build-identity"
                 h.update(b"[ident]" + _semantic_identity_bytes(ident))
                 _digest_tree(h, obsd_root / "tools/build/llvm-guest-bank", "llvm-guest-bank")
+            if x11_dir is not None and eff_style != "cargo":
+                _digest_tree(h, x11_dir / "sdk/usr/X11R6/include", "x11-include")
+                libs_json = x11_dir / "libobsdx11-libs.json"
+                h.update(b"[x11-libs]" + (sha256_file(libs_json).encode() if libs_json.is_file() else b"<missing>"))
         _TOOLCHAIN_DIGESTS[key] = h.hexdigest()
     return _TOOLCHAIN_DIGESTS[key]
 
@@ -1560,12 +1580,17 @@ def make_sdk_env(
     )
 
     path_parts = [str(sdk_bin)]
-    if x11_dir is not None and backend == "emulate" and pal == "emscripten":
+    if x11_dir is not None and ((backend == "emulate" and pal == "emscripten") or pal == "darwin"):
         env["X11BASE"] = "/usr/X11R6"
         env["OBSD_X11_BUILD_DIR"] = str(x11_dir)
-        path_parts.append(str(x11_dir / "sdk/usr/X11R6/bin"))
+        if (x11_dir / "sdk/usr/X11R6/bin").is_dir():
+            path_parts.append(str(x11_dir / "sdk/usr/X11R6/bin"))
     else:
         env.pop("OBSD_X11_BUILD_DIR", None)
+    if pal == "darwin" and backend == "translate":
+        env["OBSD_SAVE_RELOC_DIR"] = str(stage_dir.parent / "reloc-objs")
+    else:
+        env.pop("OBSD_SAVE_RELOC_DIR", None)
     stage_bin_dir = stage_dir / "usr/local/bin"
     if stage_bin_dir.is_dir():
         cfg_scripts = sorted(p for p in stage_bin_dir.glob("*-config") if p.is_file() and not p.is_symlink())
@@ -1578,7 +1603,17 @@ def make_sdk_env(
                     dst_cs.unlink()
                 dst_cs.symlink_to(cs)
             path_parts.append(str(cfg_shim_dir))
-    path_parts.extend([str(host_python_shim_dir()), env.get("PATH", "/usr/bin:/bin")])
+    path_parts.append(str(host_python_shim_dir()))
+    if platform.system() == "Darwin":
+        for extra_host_bin in (
+            "/var/tmp/sonvori-xenocara/host-tools/bin",
+            "/opt/homebrew/opt/ncurses/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ):
+            if os.path.isdir(extra_host_bin) and extra_host_bin not in path_parts:
+                path_parts.append(extra_host_bin)
+    path_parts.append(env.get("PATH", "/usr/bin:/bin"))
     env["PATH"] = ":".join(path_parts)
     env["CC"] = cc
     env["CXX"] = cxx
@@ -1785,8 +1820,23 @@ def build_single_port(
                 for rel in old.get("installed_files", [])
             )
             if all_present:
-                print(f"[build/{openbsd_version}] {port_name} ({pkgname}): up-to-date")
-                return old
+                reloc_ok = True
+                if pal == "darwin" and backend == "translate" and recipe.get("applets"):
+                    reloc_dir = lane_dir / "reloc-objs"
+                    for app in recipe.get("applets", []):
+                        bin_rel = str(app.get("binary") or (app.get("paths") or [""])[0]).lstrip("/")
+                        if not bin_rel:
+                            continue
+                        st_bin = (stage_dir / bin_rel).resolve()
+                        if not st_bin.is_file():
+                            reloc_ok = False
+                            break
+                        if not (reloc_dir / f"{sha256_file(st_bin)}.o").is_file():
+                            reloc_ok = False
+                            break
+                if reloc_ok:
+                    print(f"[build/{openbsd_version}] {port_name} ({pkgname}): up-to-date")
+                    return old
 
     print(f"==> [build/{openbsd_version}] building {port_name} ({pkgname}) [{section} | {lane_tag}]...")
     work_port_dir = lane_dir / "work" / port_name
@@ -2004,7 +2054,7 @@ def build_single_port(
                     text=True,
                 )
             )
-            rel_out_dir = wrkbuild / "target" / t_info["target_name"] / "release"
+            rel_out_dir = wrkbuild / "target" / t_info.get("cargo_target_dir_name", t_info["target_name"]) / "release"
             bins_to_stage: List[str] = [str(b) for b in recipe.get("cargo_bins", [])]
             if not bins_to_stage:
                 bins_to_stage = parse_plist_bins(vendor_port_dir)
@@ -2298,7 +2348,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     require_libobsdcompat_lane_outputs(obsd_root, args.openbsd_version, args.backend, args.pal, sdk)
     if args.pal == "emscripten":
         obsd_env.ensure_emsdk_python(obsd_root)
-    x11_dir = resolve_xenocara_build_dir(args.openbsd_version, args.backend, args.pal, args.xenocara_build_dir)
+    x11_dir = resolve_xenocara_build_dir(args.openbsd_version, args.backend, args.pal, args.xenocara_build_dir, sdk)
     recipes = discover_recipes(
         args.openbsd_version,
         [args.port] if args.port else None,
@@ -2334,7 +2384,7 @@ def cmd_package(args: argparse.Namespace) -> int:
     require_libobsdcompat_lane_outputs(obsd_root, args.openbsd_version, args.backend, args.pal, sdk)
     if args.pal == "emscripten":
         obsd_env.ensure_emsdk_python(obsd_root)
-    x11_dir = resolve_xenocara_build_dir(args.openbsd_version, args.backend, args.pal, args.xenocara_build_dir)
+    x11_dir = resolve_xenocara_build_dir(args.openbsd_version, args.backend, args.pal, args.xenocara_build_dir, sdk)
     lane_dir = compute_lane_dir(args.openbsd_version, args.backend, args.pal, sdk, args.build_root)
     lane_dir.mkdir(parents=True, exist_ok=True)
 

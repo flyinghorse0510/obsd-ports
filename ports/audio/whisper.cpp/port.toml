@@ -1,19 +1,18 @@
 port = "audio/whisper.cpp"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["devel/libggml"]
 build_style = "cmake"
 separate_build = true
 skip_distfiles = ["ggml-base.en.bin"]
 
-cflags = ["-msimd128"]
-cxxflags = ["-msimd128", "-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
+cxxflags = ["-DMA_NO_RUNTIME_LINKING", "-U__cpp_lib_hardware_interference_size", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
 
 pre_configure = [
     "python3 -I \"$PORT_DIR/prepare_wasm.py\"",
 ]
 
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DWHISPER_USE_SYSTEM_GGML=ON",
     "-DWHISPER_BUILD_TESTS=OFF",
@@ -61,7 +60,7 @@ paths = [
 [versions."8.0"]
 extract_only = ["whisper.cpp-1.9.4.tar.gz"]
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DWHISPER_USE_SYSTEM_GGML=ON",
     "-DWHISPER_BUILD_TESTS=OFF",
@@ -85,3 +84,11 @@ paths = [
     "/usr/local/bin/whisper-quantize",
     "/usr/local/sbin/whisper-server",
 ]
+
+[pals.emscripten]
+cflags = ["-msimd128"]
+cxxflags_append = ["-msimd128"]
+
+[pals.darwin]
+cflags = ["-DMA_NO_RUNTIME_LINKING", "-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cxxflags_append = ["-DMA_NO_RUNTIME_LINKING", "-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]

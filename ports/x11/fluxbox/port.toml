@@ -1,8 +1,9 @@
 port = "x11/fluxbox"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["converters/libiconv"]
 build_style = "gnu"
 use_gmake = true
+env = { LC_ALL = "C" }
 
 cxxflags = [
     "-std=gnu++11",

@@ -133,6 +133,16 @@ def localize_darwin_emulate_applets(
     seen_syms: Set[str] = set()
     used_idents: Set[str] = set()
 
+    shared_ports_ar = common_pkg.assemble_darwin_shared_ports_archive(
+        obsd_root=obsd_root,
+        openbsd_version=openbsd_version,
+        backend="emulate",
+        sdk=sdk,
+        lane_dir=lane_dir,
+        stage_dir=stage_dir,
+        ot_mod=ot,
+    )
+
     with tempfile.TemporaryDirectory(prefix=f"obsd-emulate-pkg-{openbsd_version}-{sdk}-") as td:
         tp = pathlib.Path(td)
 
@@ -228,6 +238,7 @@ def localize_darwin_emulate_applets(
                         "-nostdlib",
                         "-Wl,-r,-S",
                         "-Wl,-rename_section,__TEXT,__gcc_except_tab,__TEXT,__const",
+                        "-Wl,-rename_section,.note.gnu.proper,\"a\",__TEXT,__const",
                         f"-Wl,-exported_symbols_list,{exp_file}",
                         *link_objs,
                         "-o",
@@ -289,6 +300,19 @@ def localize_darwin_emulate_applets(
                     test_applet_lines.append(
                         f"{ident}\t{gp}\t{sym}.c\t{target_entry_c}\t-\t-\t-\tports/{rec['port']}#{sym}"
                     )
+
+        # Include any C++ runtime symbols referenced by `libobsdports-shared` or `libobsdx11`
+        # (e.g. FOX, FLTK, Mesa GLSL) so lane-wide `shared/darwin_cxx_rt.o` satisfies full co-link checks!
+        for extra_shared_ar in (shared_ports_ar, tc.x11_archive):
+            if extra_shared_ar is not None and extra_shared_ar.is_file():
+                u_out = subprocess.check_output(
+                    ["/usr/bin/xcrun", "--sdk", sdk, "nm", "-u", str(extra_shared_ar)],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    env=senv,
+                )
+                ar_undefs = {ln.strip().split()[-1] for ln in u_out.splitlines() if ln.strip() and not ln.strip().endswith(":")}
+                needed_cxx_rt_syms |= ar_undefs & cxx_rt_syms
 
         # Emit a single shared guest C++ runtime relocatable (`shared/darwin_cxx_rt.o`)
         # when any port applet uses C++, so all C++ port partials share ONE `___gxx_personality_v0`

@@ -1,17 +1,16 @@
 port = "devel/libggml"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 build_style = "cmake"
 separate_build = true
 
-cflags = ["-msimd128"]
-cxxflags = ["-msimd128", "-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
+cxxflags = ["-include", "cerrno", "-include", "cstdlib", "-include", "algorithm"]
 
 pre_configure = [
     "python3 -I \"$PORT_DIR/fix_pc.py\" --pre-configure \"$WRKSRC\"",
 ]
 
 cmake_args = [
-    "-DCMAKE_SYSTEM_PROCESSOR=wasm64",
+    "-DCMAKE_SYSTEM_PROCESSOR=${OBSD_GUEST_ARCH}",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DGGML_STATIC=ON",
     "-DGGML_BACKEND_DL=OFF",
@@ -35,3 +34,12 @@ post_install = [
 
 [versions."8.0"]
 pkgname = "libggml-0.25.3p0"
+
+[pals.emscripten]
+cflags = ["-msimd128"]
+cxxflags_append = ["-msimd128"]
+
+[pals.darwin]
+cflags = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cxxflags_append = ["-UTARGET_OS_OSX", "-UTARGET_OS_MAC", "-UTARGET_OS_IPHONE", "-UTARGET_OS_IOS", "-UTARGET_OS_SIMULATOR", "-UTARGET_OS_EMBEDDED", "-UTARGET_OS_ARROW"]
+cmake_args_append = ["-DGGML_CPU_ARM_ARCH=armv8-a"]

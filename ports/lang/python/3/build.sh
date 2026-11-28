@@ -24,57 +24,89 @@ CACHE_SDK="$OBSD_PORTS_ROOT/.cache/sdk"
 DISTFILES_DIR="$OBSD_PORTS_ROOT/.cache/distfiles"
 mkdir -p "$CACHE_SDK"
 
-# 1. Resolve or build/cache matching minor-version native Linux host python for --with-build-python
+# 1. Resolve or build/cache matching minor-version native host python for --with-build-python
 BUILD_PYTHON=""
-if command -v /usr/bin/python3 >/dev/null 2>&1; then
-  HOST_SYS_VER=$(/usr/bin/python3 -I -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
-  if [ "$HOST_SYS_VER" = "$PY_VER" ]; then
-    BUILD_PYTHON="/usr/bin/python3"
+for cand_py_bin in "/opt/homebrew/bin/python$PY_VER" "/usr/local/bin/python$PY_VER" "$(command -v "python$PY_VER" 2>/dev/null || true)" "/usr/bin/python3"; do
+  if [ -n "$cand_py_bin" ] && [ -x "$cand_py_bin" ]; then
+    HOST_SYS_VER=$("$cand_py_bin" -I -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
+    if [ "$HOST_SYS_VER" = "$PY_VER" ]; then
+      BUILD_PYTHON="$cand_py_bin"
+      break
+    fi
   fi
-fi
+done
 
 if [ -z "$BUILD_PYTHON" ]; then
   HOST_PY_PREFIX="$CACHE_SDK/host-python-$PY_VER"
   CAND_PY="$HOST_PY_PREFIX/bin/python$PY_VER"
   LOCK_FILE="$CACHE_SDK/host-python-$PY_VER.lock"
-  (
-    flock -x 9
-    if [ ! -x "$CAND_PY" ] || ! "$CAND_PY" -I -c "import sys, encodings; assert f'{sys.version_info.major}.{sys.version_info.minor}' == '$PY_VER'" >/dev/null 2>&1; then
-      echo "  [host-python] building native bootstrap python$PY_VER ($FULL_VER) -> $HOST_PY_PREFIX..."
-      TMP_HOST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/obsd-host-py${PY_VER}-XXXXXX")
-      rm -rf "$HOST_PY_PREFIX"
-      tar -xzf "$DISTFILES_DIR/Python-$FULL_VER.tgz" -C "$TMP_HOST_DIR"
-      mkdir -p "$TMP_HOST_DIR/build"
-      (
-        cd "$TMP_HOST_DIR/build"
-        env -i HOME="${HOME:-/tmp}" PATH="/usr/bin:/bin" CC="${HOSTCC:-cc}" CFLAGS="-O1" \
-          "$TMP_HOST_DIR/Python-$FULL_VER/configure" \
-          --prefix="$HOST_PY_PREFIX" \
-          --with-ensurepip=no \
-          --disable-test-modules \
-          --without-doc-strings
-        env -i HOME="${HOME:-/tmp}" PATH="/usr/bin:/bin" \
-          make -j"$JOBS"
-        env -i HOME="${HOME:-/tmp}" PATH="/usr/bin:/bin" \
-          make install
-      )
-      rm -rf "$TMP_HOST_DIR"
-    fi
-  ) 9>"$LOCK_FILE"
+  python3 -I - "$LOCK_FILE" "$CAND_PY" "$PY_VER" "$FULL_VER" "$HOST_PY_PREFIX" "$DISTFILES_DIR/Python-$FULL_VER.tgz" "${HOSTCC:-cc}" "$JOBS" <<'PY'
+import fcntl, os, pathlib, shutil, subprocess, sys, tempfile
+
+lock_file, cand_py, py_ver, full_ver, prefix, tarball, host_cc, jobs = sys.argv[1:9]
+with open(lock_file, "w") as lfp:
+    fcntl.flock(lfp.fileno(), fcntl.LOCK_EX)
+    ok = False
+    if os.path.isfile(cand_py) and os.access(cand_py, os.X_OK):
+        p = subprocess.run(
+            [cand_py, "-I", "-c", f"import sys, encodings; assert f'{{sys.version_info.major}}.{{sys.version_info.minor}}' == '{py_ver}'"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        ok = (p.returncode == 0)
+    if not ok:
+        print(f"  [host-python] building native bootstrap python{py_ver} ({full_ver}) -> {prefix}...", flush=True)
+        shutil.rmtree(prefix, ignore_errors=True)
+        tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix=f"obsd-host-py{py_ver}-"))
+        try:
+            subprocess.run(["tar", "-xzf", tarball, "-C", str(tmp_dir)], check=True)
+            bdir = tmp_dir / "build"
+            bdir.mkdir(parents=True, exist_ok=True)
+            henv = {"HOME": os.environ.get("HOME", "/tmp"), "PATH": "/usr/bin:/bin"}
+            cfg_args = [
+                str(tmp_dir / f"Python-{full_ver}/configure"),
+                f"--prefix={prefix}",
+                "--with-ensurepip=no",
+                "--disable-test-modules",
+                "--without-doc-strings",
+            ]
+            if sys.platform == "darwin":
+                z_inc = subprocess.check_output(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
+                henv["CC"] = "/usr/bin/clang"
+                henv["CFLAGS"] = f"-O1 -isysroot {z_inc}"
+                henv["LDFLAGS"] = f"-isysroot {z_inc}"
+                for brew_ssl in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"):
+                    if os.path.isdir(brew_ssl):
+                        cfg_args.append(f"--with-openssl={brew_ssl}")
+                        break
+            else:
+                henv["CC"] = host_cc
+                henv["CFLAGS"] = "-O1"
+            subprocess.run(cfg_args, cwd=str(bdir), env=henv, check=True)
+            subprocess.run(["make", f"-j{jobs}"], cwd=str(bdir), env=henv, check=True)
+            subprocess.run(["make", "install"], cwd=str(bdir), env=henv, check=True)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+PY
   BUILD_PYTHON="$CAND_PY"
 fi
 
 echo "  [python3] using --with-build-python=$BUILD_PYTHON"
 
-# 2. Prepare $WRKSRC for static OpenBSD WASM64 cross-compilation
+# 2. Prepare $WRKSRC for static OpenBSD guest cross-compilation
 rm -rf "$WRKSRC/Modules/expat"
+
+GUEST_PY_CPU="wasm64"
+if [ "${COMPAT_PAL:-emscripten}" = "darwin" ]; then
+  GUEST_PY_CPU="aarch64"
+fi
 
 # Teach pre-generated configure about cross-compiling to OpenBSD (ac_sys_system=OpenBSD,
 # ac_sys_release=$OPENBSD_VERSION -> MACHDEP=openbsd8/openbsd7) and MULTIARCH=""
-python3 -I - "$WRKSRC/configure" "$OPENBSD_VERSION" <<'PY'
+python3 -I - "$WRKSRC/configure" "$OPENBSD_VERSION" "$GUEST_PY_CPU" <<'PY'
 import pathlib, sys
 cfg_p = pathlib.Path(sys.argv[1])
 obsd_ver = sys.argv[2]
+guest_cpu = sys.argv[3]
 txt = cfg_p.read_text(encoding="utf-8")
 
 old_cross1 = '\t*)\n\t\t# for now, limit cross builds to known configurations\n\t\tMACHDEP="unknown"\n\t\tas_fn_error $? "cross build not supported for $host" "$LINENO" 5\n\tesac\n\tac_sys_release='
@@ -88,7 +120,7 @@ txt = txt.replace(old_cross1, new_cross1, 1)
 
 old_cross2 = '\twasm32-*-* | wasm64-*-*)\n'
 new_cross2 = (
-    '\t*-*-openbsd*)\n\t\t_host_cpu=wasm64\n\t\t_host_ident=wasm64\n\t\t;;\n'
+    f'\t*-*-openbsd*)\n\t\t_host_cpu={guest_cpu}\n\t\t_host_ident={guest_cpu}\n\t\t;;\n'
     '\twasm32-*-* | wasm64-*-*)\n'
 )
 if old_cross2 not in txt:
@@ -115,7 +147,14 @@ PY
 touch "$WRKSRC/configure" "$WRKSRC/pyconfig.h.in"
 
 HOST_ARCH=$(uname -m || echo x86_64)
-OBS_INC="$LIBOBSDCOMPAT_ROOT/build/wasm-$OPENBSD_VERSION/include-root-$OPENBSD_VERSION"
+if [ "$HOST_ARCH" = "arm64" ]; then
+  HOST_ARCH="aarch64"
+fi
+if [ "${COMPAT_PAL:-emscripten}" = "darwin" ]; then
+  OBS_INC=$(python3 -I -c "import sys; sys.path.insert(0, '$OBSD_PORTS_ROOT/sdk/lib'); import obsd_toolchain as ot; print(ot.DarwinToolchain().include_root)")
+else
+  OBS_INC="$LIBOBSDCOMPAT_ROOT/build/wasm-$OPENBSD_VERSION/include-root-$OPENBSD_VERSION"
+fi
 
 export MODULE_BUILDTYPE="static"
 export ac_cv_file__dev_ptmx="no"
@@ -129,6 +168,16 @@ export ac_cv_pthread_is_default="yes"
 export ac_cv_kpthread="no"
 export ac_cv_pthread="yes"
 export ac_cv_BrokenPipeError="no"
+export ac_cv_header_dlfcn_h="no"
+export ac_cv_func_dlopen="no"
+export ac_cv_have_decl_RTLD_LAZY="no"
+export ac_cv_have_decl_RTLD_NOW="no"
+export ac_cv_have_decl_RTLD_GLOBAL="no"
+export ac_cv_have_decl_RTLD_LOCAL="no"
+export ac_cv_have_decl_RTLD_NODELETE="no"
+export ac_cv_have_decl_RTLD_NOLOAD="no"
+export ac_cv_have_decl_RTLD_DEEPBIND="no"
+export ac_cv_have_decl_RTLD_MEMBER="no"
 
 # Disable modules requiring absent/dynamic-only libs so 100% of extensions link statically
 export py_cv_module__ctypes="n/a"
@@ -179,6 +228,14 @@ cat > "$WRKBUILD/Modules/Setup.local" <<'EOF'
 EOF
 
 # 3. Configure CPython
+# Disable mimalloc on Python 3.13+ (`mimalloc`'s `mi_prim_thread_id` reads
+# `TPIDR_EL0` on non-`__APPLE__` aarch64, which XNU sets to a small integer tag
+# rather than a `struct tib *` pointer, causing an immediate SIGSEGV at 0x2).
+EXTRA_PY_CFG=()
+if grep -q -- "with-mimalloc" "$WRKSRC/configure"; then
+  EXTRA_PY_CFG+=("--without-mimalloc")
+fi
+
 cd "$WRKBUILD"
 sh "$WRKSRC/configure" \
   --host="aarch64-unknown-openbsd${OPENBSD_VERSION}" \
@@ -189,6 +246,7 @@ sh "$WRKSRC/configure" \
   --with-build-python="$BUILD_PYTHON" \
   --disable-shared \
   --without-pymalloc \
+  ${EXTRA_PY_CFG[@]+"${EXTRA_PY_CFG[@]}"} \
   --with-system-expat \
   --with-ensurepip=no \
   --enable-ipv6 \
@@ -254,7 +312,7 @@ rm -f "$STAGE_DIR/usr/local/bin/idle3"* \
       "$STAGE_DIR/usr/local/bin/pip"*
 for sc in "$STAGE_DIR/usr/local/bin/pydoc"*; do
   if [ -f "$sc" ] && [ ! -L "$sc" ]; then
-    sed -i "1s|^#!.*|#!/usr/local/bin/python$PY_VER|" "$sc"
+    python3 -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]); lines = p.read_text(encoding="utf-8").splitlines(); lines[0] = f"#!/usr/local/bin/python{sys.argv[2]}"; p.write_text("\n".join(lines) + "\n", encoding="utf-8")' "$sc" "$PY_VER"
     chmod 0755 "$sc"
   fi
 done

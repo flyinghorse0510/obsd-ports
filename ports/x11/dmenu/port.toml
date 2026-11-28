@@ -1,5 +1,5 @@
 port = "x11/dmenu"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = ["fonts/terminus-font"]
 build_style = "make"
 use_gmake = false

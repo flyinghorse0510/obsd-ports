@@ -1,5 +1,5 @@
 port = "lang/python/3"
-only_for_pals = ["emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 depends = [
     "archivers/bzip2",
     "archivers/xz",

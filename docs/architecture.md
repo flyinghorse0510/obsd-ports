@@ -16,8 +16,8 @@ obsd-ports/
 │   └── rules/                      # sync-vendor, import, list, list-extra, fetch, build, package, check, audit
 ├── sdk/
 │   ├── bin/                        # obsd-cc, obsd-c++, obsd-ar, obsd-ranlib, obsd-ld, obsd-nm, obsd-strip, obsd-pkg-config, obsd-cargo, obsd-rust-ld
-│   ├── lib/obsd_toolchain.py       # Sysroot-remapping WASM64 & Darwin Mach-O compiler/linker driver
-│   ├── rust/                       # wasm64-unknown-openbsd.json, obsd_rust.py, unwind_stub.c, 3D matrix Rust target mapper
+│   ├── lib/obsd_toolchain.py       # Sysroot-remapping WASM64 & Darwin Mach-O compiler/linker driver (+ Xenocara /usr/X11R6 & B_lib deduplication)
+│   ├── rust/                       # wasm64-unknown-openbsd.json, aarch64-{openbsd-darwin,apple-ios-sim,apple-ios}.json, obsd_rust.py, unwind_stub.c
 │   ├── autoconf/                   # config.site & config.site.darwin
 │   └── cmake/                      # openbsd-wasm64.cmake & openbsd-darwin.cmake
 ├── vendor/openbsd/versions/
@@ -42,10 +42,10 @@ obsd-ports/
 
 ## 3D Matrix (`OPENBSD_VERSION x COMPAT_BACKEND x COMPAT_PAL` = 15 Matrix Cells) & `extra/` Section
 
-1. **Release Axis (`config/versions/index.tsv`)**: OpenBSD `8.0` (`80` WASM64 ports: `77` `ports/*` + `3` `extra/*`; `53` Darwin ports), `7.9` (`67` WASM64 ports; `53` Darwin ports), and `7.8` (`66` WASM64 ports; `53` Darwin ports).
+1. **Release Axis (`config/versions/index.tsv`)**: OpenBSD `8.0` (`98` WASM64 & Darwin ports: `95` `ports/*` + `3` `extra/*`), `7.9` (`85` WASM64 & Darwin ports: `82` `ports/*` + `3` `extra/*`), and `7.8` (`84` WASM64 & Darwin ports: `81` `ports/*` + `3` `extra/*`).
 2. **Backend x PAL Matrix (`config/matrix/index.tsv`)**: Canonical 5 cells (`3 x 5 = 15` matrix cells):
-   - `emulate/{emscripten,wasi,darwin}` (`COMPAT_PRODUCES_APPLETS := 1`, relocatable multi-call applet closures; `emulate/emscripten` active WASM64 lane, `emulate/darwin` active multi-core banked iOS/iPadOS lane via `COMPAT_SDK=iphonesimulator|iphoneos` enforcing strict W^X zero-JIT invariants).
-   - `translate/{darwin,linux}` (`COMPAT_PRODUCES_APPLETS := 0`, standalone boundary executables; `translate/darwin` active macOS arm64 lane via `COMPAT_SDK=macosx`).
+   - `emulate/{emscripten,wasi,darwin}` (`COMPAT_PRODUCES_APPLETS := 1`, relocatable multi-call applet closures; `emulate/emscripten` active WASM64 lane, `emulate/darwin` active multi-core banked iOS/iPadOS lane via `COMPAT_SDK=iphonesimulator|iphoneos` enforcing strict W^X zero-JIT invariants, `ObsdGuestBankPass`, and shared `libobsdx11` / `libobsdports-shared` deduplication).
+   - `translate/{darwin,linux}` (`COMPAT_PRODUCES_APPLETS := 0`, standalone boundary executables + dual-emitted localized `applets/*.o` bundle closures on `translate/darwin` via `COMPAT_SDK=macosx`).
 3. **Dual Port Sections (`SECTION=all|ports|extra`)**:
    - `ports/<category>/<name>/port.toml` builds against immutable upstream metadata in `vendor/openbsd/versions/<ver>/ports/`.
    - `extra/<category>/<name>/` hosts self-contained OpenBSD-style ports (`Makefile`, `crates.inc`, `distinfo`, `pkg/DESCR`, `pkg/PLIST`, `patches/patch-*`, `port.toml`) indexed in `config/extra/index.tsv` and audited by `tools/audit/audit_extra_ports.py` (currently `devel/forgecode` `2.14.0`, `devel/goose` `1.60.2`, and `misc/aichat` `0.30.0`).
@@ -58,13 +58,24 @@ Full OpenBSD `ports.tar.gz` archives contain ~220,000 tiny files per release (~4
 2. `tools/vendor/import_port.py <cat>/<name>` extracts the exact, unmodified upstream `<cat>/<name>/{Makefile,distinfo,patches/*,pkg/*,files/*}` (plus any ancestor `Makefile.inc` / `*.port.mk`) for every active release into `vendor/openbsd/versions/<ver>/ports/` and records per-file SHA256 digests in `tools/audit/vendor-baseline.tsv`.
 3. Upstream `patches/patch-*` are applied inside `build/openbsd/<ver>/<backend>/<pal>/work/<cat>/<name>/` at build time — `vendor/` is never mutated, and `tools/audit/audit_vendor_clean.sh` enforces 0 byte/digest drift.
 
-## Output Layout (`build/openbsd/<ver>/emulate/emscripten/`)
+## Output Layouts
+
+### `build/openbsd/<ver>/emulate/emscripten/` (WASM64)
 
 - `work/<port>/` — Extracted distfiles and patched build trees.
 - `stage/usr/local/` — Cumulative staged `/usr/local/{bin,sbin,lib,include,share,man}` prefix used for inter-port dependency linking (`-I/usr/local/include`, `-L/usr/local/lib`, `.pc` files).
+- `libobsdports-shared-wasm-<ver>.a` + `ports-shared-libs.json` — Deduplicated shared port static library archive (`B_lib`: `brotli`, `gif`, `jpeg`, `webp`, `png`, `tiff`, `fltk*`, `FOX-1.6`, `iconv`, `xml2`, etc.) linked once per bundle instead of duplicated per applet.
 - `applets/<sym>.o` + `<sym>.meta.json` — Localized WASM64 relocatable applet closures (`obsd_applet_<sym>_main`).
-- `ports-applets.tsv` — `<sym>\t<guest_path>\t<entry_sym>\tapplets/<sym>.o` manifest consumed by `sonvori-bsd-app` and `merge_wasm_guest.py`.
-- `sysroot/usr/local/` — Clean `/usr/local` rootfs overlay (headers, `.a`, `.pc`, share files, helper scripts, manpages; raw WASM applet binaries omitted in favor of applet stubs).
+- `ports-applets.tsv` — `<sym>\t<guest_path>\t<entry_sym>\tapplets/<sym>.o` manifest consumed by `sonvori-terminal` and `merge_wasm_guest.py`.
+- `sysroot/usr/local/` — Clean `/usr/local` rootfs overlay (headers, `.a`, `.pc`, share files, helper scripts, fonts, manpages; raw WASM applet binaries omitted in favor of applet stubs).
 - `ports.svfs.gz` — SVFS v1 gzip bundle of `/usr/local`.
 - `ports-owners.db` & `ports-owners.tsv` — Binary `FR_RECORD` (`struct obsd_fr_disk`) and TSV ownership/mode tables.
-- `packages/<pkgname>.tgz` — Per-port binary packages.
+- `packages/<pkgname>.tgz` — Per-port binary packages (`+CONTENTS` + `+DESC`).
+
+### `build/openbsd/<ver>/{emulate,translate}/darwin-<sdk>/` (Darwin arm64 Mach-O)
+
+- `libobsdports-shared-{macos,iossim,ios}-<ver>.a` + `ports-shared-libs.json` + `ports-shared-ctors.json` — `.o`-granular `B_lib` shared port archive with retyped/exposed static constructors, zero `__mod_init_func`, zero Mach-O TLV, and (on `emulate`) 100% `ObsdGuestBankPass`-banked `__GUEST_INIT`/`__GUEST` data.
+- `shared/darwin_cxx_rt.o` *(emulate only)* — Shared banked `libc++` + `libc++abi` + `libunwind` + `emutls` closure (`__obsd_cxx_rt_init`).
+- `applets/<sym>.o` + `ports-applets.tsv` *(emulate)* / `ports-bundle-applets.tsv` *(translate)* — Localized arm64 Mach-O relocatable applet closures (`_obsd_applet_<sym>_main`) deferring `libobsdx11` and `libobsdports-shared` to modular applet bundles (`SonvoriBundle_<ver>_*.framework` on iOS/iPadOS and `packages/bundles/bundle-*` on macOS).
+- `bin/<sym>` + `standalone.tsv` *(translate only)* — Stripped, `MH_TWOLEVEL`-verified, ad-hoc signed standalone arm64 Mach-O binaries.
+- `sysroot/usr/local/`, `ports-owners.db`, `ports-owners.tsv`, `built-ports.json`, and `packages/<pkgname>.tgz`.

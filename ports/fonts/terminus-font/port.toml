@@ -1,5 +1,5 @@
 port = "fonts/terminus-font"
-only_for_targets = ["emulate/emscripten"]
+only_for_pals = ["emscripten", "darwin"]
 build_style = "simple"
 configure_host = false
 configure_default_args = false

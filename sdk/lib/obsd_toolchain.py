@@ -532,6 +532,60 @@ __emutls_get_address(void *control_raw)
 \t}
 \treturn mem;
 }
+
+struct __obsd_tlv_dtor_node {
+\tvoid (*dtor)(void *);
+\tvoid *obj;
+\tstruct __obsd_tlv_dtor_node *next;
+};
+
+static pthread_once_t __obsd_tlv_atexit_once = PTHREAD_ONCE_INIT;
+static pthread_key_t __obsd_tlv_atexit_key;
+
+static void
+__obsd_tlv_run_dtors(void *head_raw)
+{
+\tstruct __obsd_tlv_dtor_node *node = (struct __obsd_tlv_dtor_node *)head_raw;
+\twhile (node != NULL) {
+\t\tstruct __obsd_tlv_dtor_node *next = node->next;
+\t\tvoid (*dtor)(void *) = node->dtor;
+\t\tvoid *obj = node->obj;
+\t\tfree(node);
+\t\tif (dtor != NULL)
+\t\t\tdtor(obj);
+\t\tnode = next;
+\t}
+}
+
+static void
+__obsd_tlv_key_init(void)
+{
+\t(void)pthread_key_create(&__obsd_tlv_atexit_key, __obsd_tlv_run_dtors);
+}
+
+int _tlv_atexit(void (*)(void *), void *, void *);
+
+int
+_tlv_atexit(void (*dtor)(void *), void *obj, void *dso_handle)
+{
+\t(void)dso_handle;
+\tif (dtor == NULL)
+\t\treturn 0;
+\tif (pthread_once(&__obsd_tlv_atexit_once, __obsd_tlv_key_init) != 0)
+\t\treturn -1;
+\tstruct __obsd_tlv_dtor_node *node =
+\t    (struct __obsd_tlv_dtor_node *)malloc(sizeof(*node));
+\tif (node == NULL)
+\t\treturn -1;
+\tnode->dtor = dtor;
+\tnode->obj = obj;
+\tnode->next = (struct __obsd_tlv_dtor_node *)pthread_getspecific(__obsd_tlv_atexit_key);
+\tif (pthread_setspecific(__obsd_tlv_atexit_key, node) != 0) {
+\t\tfree(node);
+\t\treturn -1;
+\t}
+\treturn 0;
+}
 """
 
 DARWIN_UNWIND_FIND_REPL = """\
@@ -644,20 +698,40 @@ def ensure_cxx_config_dir(cache_dir: pathlib.Path, openbsd_version: str) -> path
 # ============================================================================
 
 
-def resolve_active_x11_build_dir(openbsd_version: str, backend: str, pal: str) -> Optional[pathlib.Path]:
-    if backend != "emulate" or pal != "emscripten":
-        return None
+def resolve_active_x11_build_dir(
+    openbsd_version: str,
+    backend: str,
+    pal: str,
+    sdk: str = "",
+) -> Optional[pathlib.Path]:
     raw = os.environ.get("OBSD_X11_BUILD_DIR", "").strip() or os.environ.get("XENOCARA_BUILD_DIR", "").strip()
     if raw.lower() in ("none", "off", "0", "false"):
         return None
-    if raw:
-        p = pathlib.Path(raw).resolve()
-        if not (p / "libobsdx11-libs.json").is_file():
-            die(f"OBSD_X11_BUILD_DIR={p} is missing libobsdx11-libs.json")
-        return p
-    default_p = pathlib.Path("/var/tmp/sonvori-xenocara/build") / openbsd_version
-    if (default_p / "libobsdx11-libs.json").is_file():
-        return default_p.resolve()
+    if pal == "emscripten":
+        if backend != "emulate":
+            return None
+        if raw:
+            p = pathlib.Path(raw).resolve()
+            if not (p / "libobsdx11-libs.json").is_file():
+                die(f"OBSD_X11_BUILD_DIR={p} is missing libobsdx11-libs.json")
+            return p
+        default_p = pathlib.Path("/var/tmp/sonvori-xenocara/build") / openbsd_version
+        if (default_p / "libobsdx11-libs.json").is_file():
+            return default_p.resolve()
+        return None
+    if pal == "darwin":
+        resolved_sdk = sdk or default_sdk_for("darwin", backend)
+        lane_sub = f"{backend}-darwin-{resolved_sdk}"
+        if raw:
+            p = pathlib.Path(raw).resolve()
+            for cand in (p, p / lane_sub, p / openbsd_version / lane_sub):
+                if (cand / "libobsdx11-libs.json").is_file():
+                    return cand.resolve()
+            die(f"OBSD_X11_BUILD_DIR={p} is missing libobsdx11-libs.json (checked {lane_sub})")
+        default_d = pathlib.Path("/var/tmp/sonvori-xenocara/build-darwin") / openbsd_version / lane_sub
+        if (default_d / "libobsdx11-libs.json").is_file():
+            return default_d.resolve()
+        return None
     return None
 
 
@@ -1714,8 +1788,30 @@ def run_emscripten_cc_driver(argv: List[str], is_cxx: bool) -> int:
             while idx_w < len(wl_parts):
                 tok = wl_parts[idx_w]
                 joined = ",".join(wl_parts[idx_w:])
-                if any(joined.startswith(pref) for pref in IGNORED_WL_PREFIXES) or tok in ("", "-rpath", "-soname"):
-                    if tok in ("-rpath", "-soname", "-h", "-z") and idx_w + 1 < len(wl_parts):
+                if any(joined.startswith(pref) for pref in IGNORED_WL_PREFIXES) or tok in (
+                    "",
+                    "-rpath",
+                    "-soname",
+                    "--allow-multiple-definition",
+                    "-dead_strip_dylibs",
+                    "-headerpad_max_install_names",
+                    "-flat_namespace",
+                    "-bind_at_load",
+                    "-undefined",
+                    "-install_name",
+                    "-compatibility_version",
+                    "-current_version",
+                ):
+                    if tok in (
+                        "-rpath",
+                        "-soname",
+                        "-h",
+                        "-z",
+                        "-undefined",
+                        "-install_name",
+                        "-compatibility_version",
+                        "-current_version",
+                    ) and idx_w + 1 < len(wl_parts):
                         idx_w += 2
                     else:
                         idx_w += 1
@@ -2008,6 +2104,27 @@ class DarwinToolchain:
             self.include_root = pathlib.Path(self.emulate_info["include_root"])
             self.base_archive = pathlib.Path(self.emulate_info["guest_archive"])
 
+        self.x11_build_dir = resolve_active_x11_build_dir(self.openbsd_version, self.backend, "darwin", self.sdk)
+        self.x11_sdk_usr = (self.x11_build_dir / "sdk/usr/X11R6") if self.x11_build_dir is not None else None
+        sdk_short = {"macosx": "macos", "iphonesimulator": "iossim", "iphoneos": "ios"}[self.sdk]
+        self.x11_archive = (
+            (self.x11_build_dir / f"libobsdx11-{sdk_short}-{self.openbsd_version}.a")
+            if self.x11_build_dir is not None
+            else None
+        )
+        self.shared_x11_libs: Set[str] = (
+            set(json.loads((self.x11_build_dir / "libobsdx11-libs.json").read_text(encoding="utf-8")))
+            if self.x11_build_dir is not None
+            else set()
+        )
+        raw_sp = os.environ.get("OBSD_SHARED_PORT_LIBS", "1").strip().lower()
+        self.shared_port_libs: Set[str] = (
+            set(SHARED_PORT_LIBS)
+            if raw_sp not in ("0", "off", "false", "none")
+            else set()
+        )
+        self._archive_def_cache: Dict[str, Set[str]] = {}
+
     def sanitized_env(self) -> Dict[str, str]:
         env = dict(os.environ)
         for k in DARWIN_SANITIZED_ENV_KEYS:
@@ -2205,6 +2322,10 @@ class DarwinToolchain:
             sub = norm[len("/usr/local/include") :].lstrip("/")
             base = self.stage_dir / "usr/local/include"
             return str(base / sub) if sub else str(base)
+        if self.x11_sdk_usr is not None and (norm == "/usr/X11R6/include" or norm.startswith("/usr/X11R6/include/")):
+            sub = norm[len("/usr/X11R6/include") :].lstrip("/")
+            base = self.x11_sdk_usr / "include"
+            return str(base / sub) if sub else str(base)
         return path_str
 
     def remap_lib_dir(self, path_str: str) -> Optional[str]:
@@ -2220,7 +2341,84 @@ class DarwinToolchain:
             sub = norm[len("/usr/local/lib") :].lstrip("/")
             base = self.stage_dir / "usr/local/lib"
             return str(base / sub) if sub else str(base)
+        if self.x11_sdk_usr is not None and (norm == "/usr/X11R6/lib" or norm.startswith("/usr/X11R6/lib/")):
+            sub = norm[len("/usr/X11R6/lib") :].lstrip("/")
+            base = self.x11_sdk_usr / "lib"
+            return str(base / sub) if sub else str(base)
         return path_str
+
+    def is_shared_x11_archive_path(self, path_str: str) -> bool:
+        if not self.shared_x11_libs or not path_str.endswith(".a"):
+            return False
+        bn = os.path.basename(path_str)
+        if not (bn.startswith("lib") and len(bn) > 5):
+            return False
+        stem = bn[3:-2]
+        if stem not in self.shared_x11_libs:
+            return False
+        norm = os.path.normpath(path_str)
+        if norm.startswith("/usr/X11R6/lib/"):
+            return True
+        try:
+            rp = pathlib.Path(norm).resolve()
+        except OSError:
+            return False
+        if self.x11_build_dir is not None and rp.is_relative_to(self.x11_build_dir):
+            return True
+        stage_lib = (self.stage_dir / "usr/local/lib").resolve()
+        if rp.is_relative_to(stage_lib):
+            return True
+        return False
+
+    def shared_port_archive_stem(self, path_str: str) -> Optional[str]:
+        if not self.shared_port_libs or not path_str.endswith(".a"):
+            return None
+        bn = os.path.basename(path_str)
+        if not (bn.startswith("lib") and len(bn) > 5):
+            return None
+        stem = bn[3:-2]
+        matched: Optional[str] = None
+        if stem in self.shared_port_libs:
+            matched = stem
+        elif stem.endswith("-static") and stem[:-7] in self.shared_port_libs:
+            matched = stem[:-7]
+        if matched is None:
+            return None
+        return matched if pathlib.Path(path_str).is_file() else None
+
+    def archive_defined_symbols(self, ar_path: pathlib.Path) -> Set[str]:
+        rp = ar_path.resolve()
+        st = rp.stat()
+        sig = f"{rp}:{st.st_size}:{st.st_mtime_ns}"
+        if sig in self._archive_def_cache:
+            return self._archive_def_cache[sig]
+        key = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]
+        cache_file = self.cache_dir / f"darwin-ar-defs-{self.openbsd_version}-{self.sdk}-{key}.json"
+        if cache_file.is_file():
+            syms = set(json.loads(cache_file.read_text(encoding="utf-8")))
+            self._archive_def_cache[sig] = syms
+            return syms
+        nm_out = subprocess.check_output(
+            [*self.nm_cmd, "-g", str(rp)],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            env=self.sanitized_env(),
+        )
+        syms = set()
+        for ln in nm_out.splitlines():
+            ps = ln.strip().split()
+            if len(ps) >= 3 and ps[1] in ("T", "D", "S", "C", "B") and not ln.strip().endswith(":"):
+                syms.add(ps[2])
+        tmp = cache_file.with_suffix(f".{os.getpid()}.json.tmp")
+        tmp.write_text(json.dumps(sorted(syms)), encoding="utf-8")
+        tmp.replace(cache_file)
+        self._archive_def_cache[sig] = syms
+        return syms
+
+    def x11_defined_symbols(self) -> Set[str]:
+        if self.x11_archive is not None and self.x11_archive.is_file():
+            return self.archive_defined_symbols(self.x11_archive)
+        return set()
 
     def raw_boundary_flags(self) -> List[str]:
         if self.backend == "translate":
@@ -2252,11 +2450,11 @@ class DarwinToolchain:
         while i < len(raw):
             tok = raw[i]
             if tok == "-I" and i + 1 < len(raw):
-                boundary_incs.extend(["-isystem" if is_cxx else "-I", raw[i + 1]])
+                boundary_incs.extend(["-isystem", raw[i + 1]])
                 i += 2
                 continue
             if tok.startswith("-I") and len(tok) > 2:
-                boundary_incs.extend(["-isystem" if is_cxx else "-I", tok[2:]])
+                boundary_incs.extend(["-isystem", tok[2:]])
                 i += 1
                 continue
             if tok == "-include" and i + 1 < len(raw):
@@ -2293,6 +2491,13 @@ class DarwinToolchain:
                 "-D__unix__=1",
                 "-D__LP64__=1",
                 "-D_LP64=1",
+                "-UTARGET_OS_OSX",
+                "-UTARGET_OS_MAC",
+                "-UTARGET_OS_IPHONE",
+                "-UTARGET_OS_IOS",
+                "-UTARGET_OS_SIMULATOR",
+                "-UTARGET_OS_EMBEDDED",
+                "-UTARGET_OS_ARROW",
                 *DARWIN_ENV_UNDEFS,
             ]
         )
@@ -2322,6 +2527,11 @@ class DarwinToolchain:
         stage_inc = self.stage_dir / "usr/local/include"
         if stage_inc.is_dir():
             suffix.extend(["-isystem", str(stage_inc)])
+
+        if self.x11_sdk_usr is not None:
+            x11_inc = self.x11_sdk_usr / "include"
+            if x11_inc.is_dir():
+                suffix.extend(["-isystem", str(x11_inc)])
 
         suffix.extend(boundary_incs)
         suffix.extend(trailing_includes)
@@ -3087,6 +3297,10 @@ def resolve_darwin_library(
         s_str = str(stage_lib_dir)
         if s_str not in search_dirs:
             search_dirs.append(s_str)
+    if tc.x11_sdk_usr is not None and (tc.x11_sdk_usr / "lib").is_dir():
+        x_str = str(tc.x11_sdk_usr / "lib")
+        if x_str not in search_dirs:
+            search_dirs.append(x_str)
 
     if name.startswith(":"):
         exact = name[1:]
@@ -3094,13 +3308,36 @@ def resolve_darwin_library(
             cand = pathlib.Path(d) / exact
             if cand.is_file():
                 return [str(cand)], True
+        if exact.startswith("lib") and exact.endswith(".a") and exact[3:-2] in tc.shared_x11_libs and tc.x11_archive is not None:
+            return [str(tc.x11_archive)], True
         return [], False
+
+    x11_lib_resolved = (
+        (tc.x11_sdk_usr / "lib").resolve()
+        if tc.x11_sdk_usr is not None and (tc.x11_sdk_usr / "lib").is_dir()
+        else None
+    )
 
     for d in search_dirs:
         dp = pathlib.Path(d)
+        try:
+            is_x11_dir = x11_lib_resolved is not None and dp.resolve() == x11_lib_resolved
+        except OSError:
+            is_x11_dir = False
+        if is_x11_dir and tc.x11_archive is not None and tc.x11_archive.is_file():
+            if (
+                name in tc.shared_x11_libs
+                or (name == "png" and "png16" in tc.shared_x11_libs)
+                or (name == "Xaw" and "Xaw7" in tc.shared_x11_libs)
+            ):
+                return [str(tc.x11_archive)], True
         cand_a = dp / f"lib{name}.a"
         if cand_a.is_file():
             return [str(cand_a)], True
+        if name == "png" and (dp / "libpng16.a").is_file():
+            return [str(dp / "libpng16.a")], True
+        if name == "Xaw" and (dp / "libXaw7.a").is_file():
+            return [str(dp / "libXaw7.a")], True
         cand_la = dp / f"lib{name}.la"
         if cand_la.is_file():
             try:
@@ -3113,6 +3350,9 @@ def resolve_darwin_library(
                                     return [str(sub)], True
             except OSError:
                 pass
+
+    if name in tc.shared_x11_libs and tc.x11_archive is not None and tc.x11_archive.is_file():
+        return [str(tc.x11_archive)], True
 
     if name in ("c++", "stdc++", "c++-noexcept"):
         libcxx_a, libcxxabi_a, libunwind_a, emutls_a = tc.ensure_darwin_cxx_runtime()
@@ -3607,9 +3847,12 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
         if a in ("-pthread", "-pthreads"):
             i += 1
             continue
-        # Strip any host `-D__APPLE__` or `-arch` duplicates passed by upstream build systems
-        if a == "-arch" and i + 1 < len(argv):
+        # Strip any host `-D__APPLE__`, `-arch`, or ELF `--target=...` passed by upstream build systems (e.g. cc-rs)
+        if a in ("-arch", "-target", "--target") and i + 1 < len(argv):
             i += 2
+            continue
+        if a.startswith("--target="):
+            i += 1
             continue
         if a in ("-I", "-isystem", "-iquote", "-idirafter") and i + 1 < len(argv):
             remapped = tc.remap_include_dir(argv[i + 1])
@@ -3632,7 +3875,7 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
                 non_src_compile_args.extend(["-isystem", remapped])
             i += 1
             continue
-        if a in ("-include", "-imacros", "-D", "-U", "-Xclang", "-mllvm", "-isysroot", "-target") and i + 1 < len(argv):
+        if a in ("-include", "-imacros", "-D", "-U", "-Xclang", "-mllvm", "-isysroot") and i + 1 < len(argv):
             compile_user_args.extend([a, argv[i + 1]])
             non_src_compile_args.extend([a, argv[i + 1]])
             i += 2
@@ -3663,8 +3906,30 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             while idx_w < len(wl_parts):
                 tok = wl_parts[idx_w]
                 joined = ",".join(wl_parts[idx_w:])
-                if any(joined.startswith(pref) for pref in IGNORED_WL_PREFIXES) or tok in ("", "-rpath", "-soname"):
-                    if tok in ("-rpath", "-soname", "-h", "-z") and idx_w + 1 < len(wl_parts):
+                if any(joined.startswith(pref) for pref in IGNORED_WL_PREFIXES) or tok in (
+                    "",
+                    "-rpath",
+                    "-soname",
+                    "--allow-multiple-definition",
+                    "-dead_strip_dylibs",
+                    "-headerpad_max_install_names",
+                    "-flat_namespace",
+                    "-bind_at_load",
+                    "-undefined",
+                    "-install_name",
+                    "-compatibility_version",
+                    "-current_version",
+                ):
+                    if tok in (
+                        "-rpath",
+                        "-soname",
+                        "-h",
+                        "-z",
+                        "-undefined",
+                        "-install_name",
+                        "-compatibility_version",
+                        "-current_version",
+                    ) and idx_w + 1 < len(wl_parts):
                         idx_w += 2
                     else:
                         idx_w += 1
@@ -3722,7 +3987,26 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             i += 1
             continue
         if is_object_or_archive(a):
-            link_items.append(("obj", resolve_lo_file(a)))
+            resolved_obj = resolve_lo_file(a)
+            link_items.append(("obj", resolved_obj))
+            if a.endswith(".la") and pathlib.Path(a).is_file():
+                try:
+                    for ln in pathlib.Path(a).read_text(encoding="utf-8", errors="replace").splitlines():
+                        if ln.startswith("dependency_libs="):
+                            dep_raw = ln.split("=", 1)[1].strip().strip("'\"")
+                            for dtok in shlex.split(dep_raw):
+                                if dtok.startswith("-L") and len(dtok) > 2:
+                                    rl = tc.remap_lib_dir(dtok[2:])
+                                    if rl and rl not in lib_dirs:
+                                        lib_dirs.append(rl)
+                                elif dtok.startswith("-l") and len(dtok) > 2:
+                                    link_items.append(("la_dep_lib", dtok[2:]))
+                                elif dtok.endswith((".la", ".a")):
+                                    ro = resolve_lo_file(dtok)
+                                    if pathlib.Path(ro).is_file():
+                                        link_items.append(("la_dep_obj", ro))
+                except OSError:
+                    pass
             i += 1
             continue
         compile_user_args.append(a)
@@ -3784,12 +4068,26 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
     # Mode 2: Link mode (`translate` standalone Mach-O binary OR `emulate` relocatable `.o`)
     out_file = pathlib.Path(output_path or "a.out")
     compile_only_flags = non_src_compile_args
+    save_reloc_raw = os.environ.get("OBSD_SAVE_RELOC_DIR", "").strip()
+    save_reloc_dir = pathlib.Path(save_reloc_raw) if save_reloc_raw else None
+    defer_for_applet = (not is_shared) and (tc.backend == "emulate" or save_reloc_dir is not None)
 
     with tempfile.TemporaryDirectory(prefix="obsd-darwin-cc-") as tmpdir:
         tmp_p = pathlib.Path(tmpdir)
         ld_inputs: List[str] = []
         ld_extra_flags: List[str] = []
+        deferred_shared_archives: List[pathlib.Path] = []
         src_idx = 0
+
+        def _record_or_defer_ar(cand_str: str, allow_direct: bool = True) -> None:
+            if defer_for_applet:
+                if tc.is_shared_x11_archive_path(cand_str) or tc.shared_port_archive_stem(cand_str) is not None:
+                    rp = pathlib.Path(cand_str).resolve()
+                    if rp not in deferred_shared_archives:
+                        deferred_shared_archives.append(rp)
+                    return
+            if allow_direct and cand_str not in ld_inputs:
+                ld_inputs.append(cand_str)
 
         for kind, val in link_items:
             if kind == "src":
@@ -3819,19 +4117,25 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
                     relocate_emulate_emutls_data(tc, tmp_obj, target_flags, senv)
                 ld_inputs.append(str(tmp_obj))
             elif kind == "obj":
-                ld_inputs.append(val)
+                _record_or_defer_ar(val, allow_direct=True)
+            elif kind == "la_dep_obj":
+                _record_or_defer_ar(val, allow_direct=(tc.backend != "emulate"))
+            elif kind == "la_dep_lib":
+                resolved_ars, ok = resolve_darwin_library(tc, val, lib_dirs, tc.stage_dir / "usr/local/lib")
+                if ok:
+                    for ar_p in resolved_ars:
+                        _record_or_defer_ar(ar_p, allow_direct=(tc.backend != "emulate"))
             elif kind == "lib":
                 resolved_ars, ok = resolve_darwin_library(tc, val, lib_dirs, tc.stage_dir / "usr/local/lib")
                 if not ok:
                     sys.stderr.write(f"obsd-ld: error: unable to find library -l{val}\n")
                     return 1
                 for ar_p in resolved_ars:
-                    if ar_p not in ld_inputs:
-                        ld_inputs.append(ar_p)
+                    _record_or_defer_ar(ar_p, allow_direct=True)
             elif kind == "ldflag":
                 ld_extra_flags.append(val)
 
-        if not ld_inputs:
+        if not ld_inputs and not deferred_shared_archives:
             sys.stderr.write("obsd-ld: error: no input files\n")
             return 1
 
@@ -3851,7 +4155,7 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
         user_ld_inputs: List[str] = []
         deferred_rt_inputs: List[str] = []
         for inp in ld_inputs:
-            if inp.startswith(sdk_cache_prefix):
+            if inp.startswith(sdk_cache_prefix) and "/rust-unwind-" not in inp:
                 if inp not in deferred_rt_inputs:
                     deferred_rt_inputs.append(inp)
             else:
@@ -3860,10 +4164,67 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             if ar_p not in deferred_rt_inputs:
                 deferred_rt_inputs.append(ar_p)
 
-        # Step A1: Partial-link user/port objects & archives (`ld -r -S -keep_private_externs`)
-        # `-keep_private_externs` preserves `_main` when a port builds with `-fvisibility=hidden`!
-        user_partial = tmp_p / "user_partial.o"
         wl_extra = [f"-Wl,{fl}" for fl in ld_extra_flags]
+        saved_applet_reloc: Optional[pathlib.Path] = None
+
+        # On `translate` during `make build` (`OBSD_SAVE_RELOC_DIR` set), save a `B_lib` +
+        # `libobsdx11` + `darwin_cxx_rt`-deferred relocatable `MH_OBJECT` sidecar BEFORE
+        # linking the full standalone `MH_EXECUTE`, enabling multi-call `bundle-<name>` crunching!
+        if tc.backend == "translate" and defer_for_applet and user_ld_inputs:
+            cand_reloc = tmp_p / "applet_reloc.o"
+            pr_cmd = [
+                *tc.cc_cmd,
+                "-arch",
+                "arm64",
+                "-nostdlib",
+                "-Wl,-r,-S,-keep_private_externs,-u,_main",
+                *wl_extra,
+                *user_ld_inputs,
+                "-o",
+                str(cand_reloc),
+            ]
+            if subprocess.run(pr_cmd, env=senv).returncode == 0:
+                retype_macho_init_section(tc, cand_reloc, tmp_p, slot="0099")
+                r_undefs, r_defs = macho_undefined_and_defined(tc, cand_reloc)
+                r_sup: List[str] = []
+                if (r_undefs & tc.guest_sup_defined_symbols()) - r_defs:
+                    r_sup.append(str(tc.ensure_guest_libm_archive()))
+                if not deferred_rt_inputs and (
+                    ("___emutls_get_address" in r_undefs and "___emutls_get_address" not in r_defs)
+                    or ("__tlv_atexit" in r_undefs and "__tlv_atexit" not in r_defs)
+                ):
+                    r_sup.append(str(tc.ensure_emutls_archive()))
+                if r_sup:
+                    cand_reloc2 = tmp_p / "applet_reloc2.o"
+                    if subprocess.run(
+                        [*tc.cc_cmd, "-arch", "arm64", "-nostdlib", "-Wl,-r,-S,-keep_private_externs", str(cand_reloc), *r_sup, "-o", str(cand_reloc2)],
+                        env=senv,
+                    ).returncode == 0:
+                        cand_reloc2.replace(cand_reloc)
+                retype_and_wrap_macho_ctors(
+                    tc,
+                    cand_reloc,
+                    tmp_p,
+                    [],
+                    prepend_cxx_rt_init=bool(deferred_rt_inputs),
+                )
+                for msym in ("_obsd_tool_main", "_main"):
+                    promote_macho_symbol_external(cand_reloc, msym)
+                saved_applet_reloc = cand_reloc
+
+        # Step A1: Partial-link user/port objects & archives (`ld -r -S -keep_private_externs`)
+        # On `translate`, merge `deferred_shared_archives` into the standalone executable partial;
+        # on `emulate`, keep `deferred_shared_archives` deferred to `libobsdports-shared` / `libobsdx11`!
+        standalone_inputs = (
+            [*user_ld_inputs, *[str(a) for a in deferred_shared_archives]]
+            if tc.backend != "emulate"
+            else list(user_ld_inputs)
+        )
+        if not standalone_inputs:
+            sys.stderr.write("obsd-ld: error: no input files\n")
+            return 1
+
+        user_partial = tmp_p / "user_partial.o"
         p_cmd = [
             *tc.cc_cmd,
             *target_flags,
@@ -3871,8 +4232,9 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             "arm64",
             "-nostdlib",
             "-Wl,-r,-S,-keep_private_externs",
+            *(["-Wl,-u,_main"] if not is_shared else []),
             *wl_extra,
-            *user_ld_inputs,
+            *standalone_inputs,
             "-o",
             str(user_partial),
         ]
@@ -3882,6 +4244,45 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
 
         if not is_shared:
             retype_macho_init_section(tc, user_partial, tmp_p, slot="0099")
+            # If `standalone_inputs` pulled `libobsdx11-macos-<ver>.a` (whose static ctors were
+            # exposed as `___obsd_x11lib_ctor_*` in `libobsdx11-ctors.json`), synthesize a tiny
+            # slot-0099 initializer calling any pulled `___obsd_x11lib_ctor_*` so standalone
+            # `translate` binaries initialize Mesa/X11 identically to multi-call bundles!
+            if tc.backend != "emulate" and tc.x11_build_dir is not None:
+                x11_ctors_p = tc.x11_build_dir / "libobsdx11-ctors.json"
+                if x11_ctors_p.is_file():
+                    _, p_defs = macho_undefined_and_defined(tc, user_partial)
+                    pulled_x11_ctors = [
+                        c for c in json.loads(x11_ctors_p.read_text(encoding="utf-8")) if f"_{c}" in p_defs
+                    ]
+                    if pulled_x11_ctors:
+                        xc_c = tmp_p / "x11_standalone_ctors.c"
+                        xc_o = tmp_p / "x11_standalone_ctors.o"
+                        xc_m = tmp_p / "user_with_x11ctors.o"
+                        xc_c.write_text(
+                            "\n".join(
+                                [
+                                    *[f"extern void {c}(void);" for c in pulled_x11_ctors],
+                                    "__attribute__((constructor)) static void __obsd_run_pulled_x11_ctors(void) {",
+                                    *[f"\t{c}();" for c in pulled_x11_ctors],
+                                    "}",
+                                ]
+                            )
+                            + "\n",
+                            encoding="utf-8",
+                        )
+                        subprocess.run(
+                            [*tc.cc_cmd, "-arch", "arm64", "-ffixed-x18", "-fno-stack-protector", "-O2", "-c", str(xc_c), "-o", str(xc_o)],
+                            env=senv,
+                            check=True,
+                        )
+                        retype_macho_init_section(tc, xc_o, tmp_p, slot="0099")
+                        subprocess.run(
+                            [*tc.cc_cmd, "-arch", "arm64", "-nostdlib", "-Wl,-r,-S,-keep_private_externs", str(xc_o), str(user_partial), "-o", str(xc_m)],
+                            env=senv,
+                            check=True,
+                        )
+                        xc_m.replace(user_partial)
 
         # Step A2: On `translate`, merge SDK C++ runtime archives directly into each standalone binary.
         # On `emulate`, defer `(libc++.a, libc++abi.a, libunwind.a)` to the lane-wide `shared/darwin_cxx_rt.o`
@@ -3913,7 +4314,10 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
         supplemental_ars: List[str] = []
         if (undefs & tc.guest_sup_defined_symbols()) - defs:
             supplemental_ars.append(str(tc.ensure_guest_libm_archive()))
-        if not need_shared_cxx_rt and "___emutls_get_address" in undefs and "___emutls_get_address" not in defs:
+        if not need_shared_cxx_rt and (
+            ("___emutls_get_address" in undefs and "___emutls_get_address" not in defs)
+            or ("__tlv_atexit" in undefs and "__tlv_atexit" not in defs)
+        ):
             supplemental_ars.append(str(tc.ensure_emutls_archive()))
         if supplemental_ars:
             user_partial2 = tmp_p / "user_partial2.o"
@@ -3962,6 +4366,11 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             allowed = tc.allowed_guest_undefined_symbols()
             if need_shared_cxx_rt:
                 allowed = allowed | tc.darwin_cxx_rt_defined_symbols()
+            if tc.backend == "emulate":
+                allowed = allowed | tc.x11_defined_symbols()
+                for dar in deferred_shared_archives:
+                    if dar.is_file():
+                        allowed = allowed | tc.archive_defined_symbols(dar)
             missing = sorted(s for s in (undefs - defs) if s not in allowed)
             if missing:
                 for sym in missing[:25]:
@@ -4024,6 +4433,12 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             env=senv,
             check=True,
         )
+        if save_reloc_dir is not None and saved_applet_reloc is not None and saved_applet_reloc.is_file():
+            exe_sha = hashlib.sha256(tmp_out.read_bytes()).hexdigest()
+            save_reloc_dir.mkdir(parents=True, exist_ok=True)
+            tmp_reloc_dst = save_reloc_dir / f".{exe_sha}.{os.getpid()}.o.tmp"
+            shutil.copy2(saved_applet_reloc, tmp_reloc_dst)
+            tmp_reloc_dst.replace(save_reloc_dir / f"{exe_sha}.o")
         tmp_out.replace(out_file)
         return 0
 
@@ -4048,6 +4463,7 @@ def ensure_base_pkgconfig_dir(cache_dir: pathlib.Path, openbsd_version: str) -> 
         "tinfo.pc": ("tinfo", "OpenBSD base terminfo library", "6.4", "-lcurses", ""),
         "expat.pc": ("expat", "OpenBSD base expat XML parser library", "2.6.0", "-lexpat", ""),
         "libedit.pc": ("libedit", "OpenBSD base command line editor library", "3.1", "-ledit -lcurses", ""),
+        "pthread-stubs.pc": ("pthread stubs", "OpenBSD base pthread stubs", "0.5", "", ""),
     }
     for fname, (name, desc, ver, libs, extra) in specs.items():
         target = pc_dir / fname
@@ -4092,7 +4508,8 @@ def run_pkg_config(argv: List[str]) -> int:
     ver, stage_dir, cache_dir = current_stage_and_cache()
     backend = os.environ.get("COMPAT_BACKEND", "emulate").strip() or "emulate"
     pal = os.environ.get("COMPAT_PAL", "emscripten").strip() or "emscripten"
-    x11_dir = resolve_active_x11_build_dir(ver, backend, pal)
+    sdk = default_sdk_for(pal, backend)
+    x11_dir = resolve_active_x11_build_dir(ver, backend, pal, sdk)
     base_pc_dir = ensure_base_pkgconfig_dir(cache_dir, ver)
     search_dirs = [
         str(stage_dir / "usr/local/lib/pkgconfig"),
@@ -4172,6 +4589,7 @@ def run_install_wrapper(argv: List[str]) -> int:
 
 def unpack_ar_macho_objects(ar_path: pathlib.Path, dest_dir: pathlib.Path, prefix: str) -> List[str]:
     """Extract all Mach-O `.o` members from a static `!<arch>` archive into `dest_dir`."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
     data = ar_path.read_bytes()
     if not data.startswith(b"!<arch>\n"):
         return []
