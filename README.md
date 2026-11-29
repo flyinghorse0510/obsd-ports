@@ -99,7 +99,7 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | `databases/sqlite3` | `3.50.4` | `3.51.3` | `3.53.2` | `sqlite3`, `libsqlite3.a` (FTS5 + JSON) |
 | **Shells, Editors & System Monitors** | | | | |
 | `shells/bash` | `5.3.3` | `5.3.9` | `5.3.20` | `bash`, `bashbug` (GNU Bourne Again Shell with Readline + iconv) |
-| `editors/vim` | `9.1.1706` | `9.2.0357` | `9.2.1125` | `vim`, `vimdiff`, `rvim`, `rview`, `xxd`, trimmed `share/vim` runtime |
+| `editors/vim` | `9.1.1706` | `9.2.0357` | `9.2.1125` | `vim`, `vimdiff`, `rvim`, `rview`, `vimtutor`, `xxd`, full OpenBSD `share/vim` runtime |
 | `editors/nano` | `8.6` | `8.7.1` | `9.2` | `nano`, `rnano`, syntax highlighting rules |
 | `sysutils/htop` | `3.4.1` | `3.4.1` | `3.5.3` | `htop` widechar Unicode curses interactive process viewer |
 | `sysutils/btop` | `1.4.5` | `1.4.6p0` | `1.4.7` | `btop` C++23 UTF-8/Braille resource monitor + 41 color themes |
@@ -135,7 +135,7 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | `archivers/unzip` | `6.0` | `6.0` | `6.0` | `unzip`, `zipinfo`, `funzip`, `unzipsfx`, `zipgrep` |
 | `archivers/gtar` | `1.35` | `1.35` | `1.35` | `gtar` |
 | `archivers/libarchive` | `3.8.1` | `3.8.7` | `3.8.9` | `bsdtar`, `bsdcpio`, `bsdcat`, `bsdunzip`, `libarchive.a` |
-| `archivers/p7zip` (`7zip` on `8.0`) | `17.06` | `17.06` | `26.03` | `7z`, `7za`, `7zr` (WASM64 C++ with native Wasm exceptions) |
+| `archivers/p7zip` (`7zip` on `8.0`) | `17.06` | `17.06` | `26.03` | `7z`, `7za`, `7zr` (WASM64 & Darwin C++ multi-format archiver) |
 | `sysutils/xxhash` | `0.8.3` | `0.8.3` | `0.8.3` | `xxhsum`, `xxh32sum`, `xxh64sum`, `xxh128sum`, `xxh3sum`, `libxxhash.a` |
 | **GNU Core/Find, Sysutils & Graphics** | | | | |
 | `sysutils/coreutils` | `9.7` | `9.10` | `9.11` | Single-binary `gcoreutils` + `gls`, `gstat`, `gdate`, `gsha256sum`, `gb2sum`, `gsort`, `gshuf`, `grealpath`, `gnproc`, `ggid`, `ggod`, `ggpr`, ... (`g*` aliases) |
@@ -168,16 +168,16 @@ make list-extra OPENBSD_VERSION=8.0
 # Fetch & verify distfile SHA256 digests against vendor/.../distinfo and extra/.../distinfo
 make fetch OPENBSD_VERSION=8.0
 
-# Cross-compile & stage ports into build/openbsd/<ver>/emulate/emscripten/stage (SECTION=all|ports|extra)
+# Cross-compile & package ports for WASM64 (`emulate/emscripten`)
 make build OPENBSD_VERSION=8.0
-make build OPENBSD_VERSION=7.9
-make build OPENBSD_VERSION=7.8
-
-# Package applets/*.o, ports-applets.tsv, sysroot/usr/local, ports.svfs.gz,
-# ports-owners.db, and per-port packages/*.tgz
 make package OPENBSD_VERSION=8.0
 make package OPENBSD_VERSION=7.9
 make package OPENBSD_VERSION=7.8
+
+# Cross-compile & package ports for macOS (`translate/darwin`) & iOS/iPadOS (`emulate/darwin`)
+make package COMPAT_PAL=darwin COMPAT_BACKEND=translate COMPAT_SDK=macosx OPENBSD_VERSION=8.0
+make package COMPAT_PAL=darwin COMPAT_BACKEND=emulate COMPAT_SDK=iphonesimulator OPENBSD_VERSION=8.0
+make package COMPAT_PAL=darwin COMPAT_BACKEND=emulate COMPAT_SDK=iphoneos OPENBSD_VERSION=8.0
 
 # Run SDK + full 84/85/98-port WASM64 & Darwin verification suites (Wave-1..Wave-5 Extra AI Agents)
 make check OPENBSD_VERSION=8.0
