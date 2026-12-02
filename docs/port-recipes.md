@@ -84,7 +84,8 @@ install_args = []
 # Optional shell hooks (executed with bash -euo pipefail in WRKBUILD;
 # $WRKSRC, $WRKBUILD, $WRKDIR (where the archives were unpacked), $STAGE_DIR, $PORT_DIR,
 # $VENDOR_PORT_DIR, $PREFIX, $CC, $AR, $JOBS exported, and OpenBSD's $BSD_INSTALL_PROGRAM,
-# _SCRIPT, _DATA, _MAN and their _DIR forms; `install` and `strip` on the PATH are the SDK's).
+# _SCRIPT, _DATA, _MAN and their _DIR forms; `install` and `strip` on the PATH are the SDK's,
+# and that `install` leaves out an owner or group it is asked for: the stage is the builder's).
 # wrksrc_subdir = "."  makes the unpacked directory itself the source directory (WRKDIST = ${WRKDIR}).
 # Archives: .tar.gz .tgz .tar.bz2 .tar.xz .tar.zst .tar.lz .tar.Z .tar .zip .shar.gz
 pre_configure = []

@@ -1170,7 +1170,7 @@ def extract_archive(archive_path: pathlib.Path, extract_root: pathlib.Path) -> N
 
     if name.endswith((".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar", ".crate")):
         with tarfile.open(archive_path, "r:*") as tf:
-            tf.extractall(path=extract_root, filter="data")
+            tf.extractall(path=extract_root, filter=_archive_member)
         return
 
     if name.endswith(".tar.zst"):
@@ -1190,7 +1190,7 @@ def extract_archive(archive_path: pathlib.Path, extract_root: pathlib.Path) -> N
             decompress_lzip_stream(archive_path, tmp_tar)
             tmp_tar.seek(0)
             with tarfile.open(fileobj=tmp_tar, mode="r:") as tf:
-                tf.extractall(path=extract_root, filter="data")
+                tf.extractall(path=extract_root, filter=_archive_member)
         return
 
     die(f"unsupported archive format: {archive_path.name}")
@@ -1530,16 +1530,29 @@ def toolchain_digest(
     return _TOOLCHAIN_DIGESTS[key]
 
 
+def _archive_member(member: tarfile.TarInfo, dest: str) -> Optional[tarfile.TarInfo]:
+    """What tarfile's "data" filter lets through; a member it refuses (a link to an absolute
+    path, a device) is left out instead of stopping the port."""
+    try:
+        return tarfile.data_filter(member, dest)
+    except tarfile.FilterError as exc:
+        print(f"  [extract] left out {member.name}: {exc}")
+        return None
+
+
 def host_python_shim_dir() -> pathlib.Path:
     """Directory whose `python3` is this (>=3.11) interpreter, so recipe hooks
     (`python3 -I "$PORT_DIR/..."`) never fall back to an older system python3; and whose
     `install` and `strip` are the SDK's, for Makefiles that call them by name (the host's
-    strip cannot strip a lane's programs)."""
+    strip cannot strip a lane's programs).  That `install` leaves out an owner or group it is
+    asked for (-o root -g bin): the stage belongs to whoever builds."""
     d = REPO_ROOT / ".cache/sdk/host-python"
     d.mkdir(parents=True, exist_ok=True)
+    no_owner = 'for a do\n\tshift\n\tif [ "$skip" ]; then skip=; continue; fi\n' \
+               '\tcase $a in -o|-g) skip=1 ;; *) set -- "$@" "$a" ;; esac\ndone\n'
     for tool in ("install", "strip"):
         shim = d / tool
-        text = f'#!/bin/sh\nexec "{REPO_ROOT}/sdk/bin/obsd-{tool}" "$@"\n'
+        text = f'#!/bin/sh\n{no_owner if tool == "install" else ""}exec "{REPO_ROOT}/sdk/bin/obsd-{tool}" "$@"\n'
         if not shim.is_file() or shim.read_text(encoding="utf-8") != text:
             shim.write_text(text, encoding="utf-8")
             shim.chmod(0o755)
@@ -1594,7 +1607,7 @@ def make_sdk_env(
     nm = str(sdk_bin / "obsd-nm")
     strip_bin = str(sdk_bin / "obsd-strip")
     pkg_cfg = str(sdk_bin / "obsd-pkg-config")
-    install_bin = str(sdk_bin / "obsd-install")
+    install_bin = str(host_python_shim_dir() / "install")      # the SDK's, less -o and -g
     cargo_bin = str(sdk_bin / "obsd-cargo")
     config_site = str(
         REPO_ROOT / ("sdk/autoconf/config.site.darwin" if pal == "darwin" else "sdk/autoconf/config.site")
