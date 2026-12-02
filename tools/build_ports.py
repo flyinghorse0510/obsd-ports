@@ -1181,7 +1181,7 @@ def extract_archive(archive_path: pathlib.Path, extract_root: pathlib.Path) -> N
         subprocess.run(["tar", "-xf", str(archive_path), "-C", str(extract_root)], check=True)
         return
 
-    if name.endswith(".shar.gz"):       # a shell archive unpacks itself
+    if name.endswith((".shar.gz", ".shar.z")):       # a shell archive unpacks itself (gzip reads .Z too)
         subprocess.run(f"gzip -dc {shlex.quote(str(archive_path))} | /bin/sh", shell=True, cwd=str(extract_root), check=True)
         return
 
@@ -2089,7 +2089,9 @@ def build_single_port(
         apply_patch_dir(port_dir / local_pdir, wrksrc, pstrip, skip_local, f"extra/{port_name}/{local_pdir}")
     else:
         if recipe.get("apply_vendor_patches", True):
-            apply_patch_dir(vendor_port_dir / "patches", wrksrc, pstrip, skip_patches, f"vendor/{vport}/patches")
+            # OpenBSD's patches are written against WRKDIST, which is above WRKSRC in some ports
+            vendor_patch_root = detect_wrksrc(src_extract_dir, recipe["patch_subdir"]) if recipe.get("patch_subdir") else wrksrc
+            apply_patch_dir(vendor_port_dir / "patches", vendor_patch_root, pstrip, skip_patches, f"vendor/{vport}/patches")
         apply_patch_dir(port_dir / local_pdir, wrksrc, pstrip, set(recipe.get("skip_patches", [])), f"ports/{port_name}/{local_pdir}")
 
     env = make_sdk_env(

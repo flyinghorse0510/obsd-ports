@@ -87,6 +87,8 @@ install_args = []
 # _SCRIPT, _DATA, _MAN and their _DIR forms; `install` and `strip` on the PATH are the SDK's,
 # and that `install` leaves out an owner or group it is asked for: the stage is the builder's).
 # wrksrc_subdir = "."  makes the unpacked directory itself the source directory (WRKDIST = ${WRKDIR}).
+# patch_subdir = "icu"  applies OpenBSD's patches there instead of in the source directory:
+# they are written against WRKDIST, which some ports have above WRKSRC (icu/source).
 # Archives: .tar.gz .tgz .tar.bz2 .tar.xz .tar.zst .tar.lz .tar.Z .tar .zip .shar.gz
 pre_configure = []
 post_configure = []
