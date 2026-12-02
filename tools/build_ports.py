@@ -1687,6 +1687,45 @@ def make_sdk_env(
     return env
 
 
+def find_host_tool(name: str, env: Dict[str, str]) -> str:
+    """A build tool of this machine (meson, ninja): on PATH, or in the virtual
+    environment the Xenocara build keeps its meson in."""
+    found = shutil.which(name, path=env["PATH"]) or shutil.which(name, path="/var/tmp/sonvori-xenocara/venv/bin")
+    if not found:
+        die(f"required host tool '{name}' not found (pip install {name})")
+    return found
+
+
+def write_meson_cross_file(path: pathlib.Path, env: Dict[str, str], pal: str) -> None:
+    """The meson description of the lane: the SDK's compiler wrappers and an
+    OpenBSD target whose programs cannot be run on this machine."""
+    cpu = "aarch64" if pal == "darwin" else "wasm64"
+    path.write_text(
+        "[binaries]\n"
+        f"c = '{env['CC']}'\n"
+        f"cpp = '{env['CXX']}'\n"
+        f"ar = '{env['AR']}'\n"
+        f"ranlib = '{env['RANLIB']}'\n"
+        f"strip = '{env['STRIP']}'\n"
+        f"pkg-config = '{env['PKG_CONFIG']}'\n"
+        "cmake = '/usr/bin/false'\n\n"
+        "[built-in options]\n"
+        "b_pch = false\n"
+        "b_lto = false\n"
+        "b_pie = false\n"
+        "b_staticpic = false\n"
+        "default_library = 'static'\n\n"
+        "[properties]\n"
+        "needs_exe_wrapper = true\n\n"
+        "[host_machine]\n"
+        "system = 'openbsd'\n"
+        f"cpu_family = '{cpu}'\n"
+        f"cpu = '{cpu}'\n"
+        "endian = 'little'\n",
+        encoding="utf-8",
+    )
+
+
 def run_step(cmd: Sequence[str] | str, cwd: pathlib.Path, env: Dict[str, str], desc: str) -> None:
     if isinstance(cmd, str):
         print(f"  [{desc}] sh -c {cmd}")
@@ -1894,7 +1933,7 @@ def build_single_port(
         extract_archive(df_path, src_extract_dir)
 
     wrksrc = detect_wrksrc(src_extract_dir, recipe.get("wrksrc_subdir", ""))
-    if recipe.get("separate_build", False):
+    if recipe.get("separate_build", recipe.get("build_style") == "meson"):
         wrkbuild = work_port_dir / "build"
         wrkbuild.mkdir(parents=True, exist_ok=True)
     else:
@@ -2121,6 +2160,28 @@ def build_single_port(
             ]
             run_step(cmake_cmd, wrkbuild, env, f"{port_name}:cmake-configure")
 
+        elif style == "meson":
+            meson_bin = find_host_tool("meson", env)
+            env["NINJA"] = find_host_tool("ninja", env)
+            cross_file = wrkbuild.parent / "meson-cross.ini"
+            write_meson_cross_file(cross_file, env, pal)
+            meson_cmd = [
+                meson_bin,
+                "setup",
+                "--cross-file",
+                str(cross_file),
+                "--prefix=/usr/local",
+                "--mandir=/usr/local/man",
+                "--sysconfdir=/etc",
+                "--localstatedir=/var",
+                "--buildtype=release",
+                "--wrap-mode=nodownload",
+                *exp_args(recipe.get("meson_args", [])),
+                str(wrkbuild),
+                str(wrksrc),
+            ]
+            run_step(meson_cmd, wrkbuild, env, f"{port_name}:meson-setup")
+
         elif style == "make":
             pass
         else:
@@ -2137,6 +2198,8 @@ def build_single_port(
                 run_step(bcmd, wrkbuild, env, f"{port_name}:build")
         elif style == "cmake":
             run_step(["cmake", "--build", str(wrkbuild), "-j", str(jobs), *exp_args(recipe.get("make_args", []))], wrkbuild, env, f"{port_name}:cmake-build")
+        elif style == "meson":
+            run_step([meson_bin, "compile", "-C", str(wrkbuild), "-j", str(jobs)], wrkbuild, env, f"{port_name}:meson-compile")
         else:
             m_cmd = [make_prog, f"-j{jobs}", *exp_args(recipe.get("make_args", [])), *exp_args(recipe.get("make_targets", []))]
             run_step(m_cmd, wrkbuild, env, f"{port_name}:make")
@@ -2148,6 +2211,10 @@ def build_single_port(
             inst_env = dict(env)
             inst_env["DESTDIR"] = str(stage_dir)
             run_step(["cmake", "--install", str(wrkbuild)], wrkbuild, inst_env, f"{port_name}:cmake-install")
+        elif style == "meson":
+            inst_env = dict(env)
+            inst_env["DESTDIR"] = str(stage_dir)
+            run_step([meson_bin, "install", "--no-rebuild", "-C", str(wrkbuild)], wrkbuild, inst_env, f"{port_name}:meson-install")
         else:
             inst_target = recipe.get("install_target", "install")
             if inst_target:

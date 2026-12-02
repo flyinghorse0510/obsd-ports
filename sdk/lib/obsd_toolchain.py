@@ -209,6 +209,8 @@ IGNORED_WL_PREFIXES = (
     "--allow-shlib-undefined",
     "--copy-dt-needed-entries",
     "--no-copy-dt-needed-entries",
+    "--start-group",
+    "--end-group",
 )
 
 FORBIDDEN_HOST_PREFIXES = (

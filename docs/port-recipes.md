@@ -14,7 +14,7 @@ vendor_port = "textproc/jq"
 # Topological build dependencies (built & staged into stage/usr/local first)
 depends = ["textproc/oniguruma"]
 
-# "gnu" (./configure) | "simple" | "cmake" | "make" | "cargo" | "script"
+# "gnu" (./configure) | "simple" | "cmake" | "meson" | "make" | "cargo" | "script"
 build_style = "gnu"
 separate_build = false
 use_gmake = true
@@ -53,6 +53,12 @@ configure_args = [
     "--disable-docs",
     "--disable-valgrind",
 ]
+
+# Configure options for build_style = "cmake" and "meson" (passed to `cmake -S/-B` and `meson setup`).
+# meson always builds outside the sources, against a cross file the build tool writes for the lane;
+# it needs `meson` and `ninja` on the host (PATH, or the Xenocara build's virtual environment).
+cmake_args = []
+meson_args = []
 
 # Build & install overrides (for build_style = "make" or custom targets)
 make_args = []
