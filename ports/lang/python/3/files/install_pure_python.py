@@ -47,8 +47,67 @@ def copy_clean_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
             out.chmod(0o644)
 
 
+def merge_clean_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Copy a namespace package (a directory without __init__.py that several
+    distributions share, such as jaraco/ or zope/): what other ports put there stays."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src.iterdir()):
+        if item.name == "__pycache__" or item.name.endswith((".pyc", ".pyo", ".egg-info")):
+            continue
+        if item.is_dir():
+            if (item / "__init__.py").is_file():
+                copy_clean_tree(item, dst / item.name)
+            else:
+                merge_clean_tree(item, dst / item.name)
+        elif item.is_file():
+            shutil.copy2(item, dst / item.name)
+            (dst / item.name).chmod(0o644)
+
+
+NOT_PACKAGES = {"tests", "test", "testing", "docs", "doc", "examples", "example", "benchmarks",
+                "benchmark", "scripts", "tools", "build", "dist", "requirements", "ci", "bin"}
+
+
+def find_packages(wrksrc: pathlib.Path, dist_name: str) -> list[pathlib.Path]:
+    """The importable top-level packages and modules of an unpacked sdist: the names in
+    the sdist's own top_level.txt when it has one, else what the source tree shows."""
+    roots = [wrksrc / d for d in ("src", "lib", "Lib", "python")] + [wrksrc]
+    roots = [r for r in roots if r.is_dir()]
+    names: list[str] = []
+    for tl in sorted(wrksrc.glob("*.egg-info/top_level.txt")) + sorted(wrksrc.glob("*/*.egg-info/top_level.txt")):
+        names = [n.strip() for n in tl.read_text(encoding="utf-8").split() if n.strip()]
+        break
+    found: list[pathlib.Path] = []
+    for name in names:
+        for r in roots:
+            if (r / name).is_dir() or (r / f"{name}.py").is_file():
+                found.append(r / name if (r / name).is_dir() else r / f"{name}.py")
+                break
+    if found:
+        return found
+    module = normalize_dist_info_prefix(dist_name)
+    for r in roots:
+        pkgs = [d for d in sorted(r.iterdir())
+                if d.is_dir() and (d / "__init__.py").is_file() and d.name not in NOT_PACKAGES]
+        mods = [f for f in sorted(r.glob("*.py"))
+                if not f.stem.startswith(("test", "_", "setup", "conftest"))
+                and (r != wrksrc or f.stem.lower() in (module, module.removeprefix("python_"), module.removeprefix("py")))]
+        if pkgs or mods:
+            return pkgs + mods
+    # a namespace package only (no __init__.py at the top)
+    for r in roots:
+        ns = [d for d in sorted(r.iterdir())
+              if d.is_dir() and d.name not in NOT_PACKAGES and not d.name.startswith(".")
+              and any((c / "__init__.py").is_file() for c in d.iterdir() if c.is_dir())]
+        if ns:
+            return ns
+    return []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--auto", action="store_true",
+                    help="Find the packages and the console scripts in the sdist itself")
     ap.add_argument("--package", action="append", default=[], help="Relative package dir or .py module in WRKSRC")
     ap.add_argument("--script", action="append", default=[], help="Console script spec name=module:func")
     ap.add_argument("--extra-site-dir", default="", help="Optional directory of extra modules/packages to copy into site-packages")
@@ -84,6 +143,36 @@ def main() -> int:
 
     if not dist_name or not dist_version:
         raise SystemExit(f"install_pure_python: could not determine Name/Version in {wrksrc}")
+
+    if args.auto:
+        auto_pkgs = find_packages(wrksrc, dist_name)
+        if not auto_pkgs and not args.package:
+            raise SystemExit(f"install_pure_python: found no package or module in {wrksrc}")
+        for src_p in auto_pkgs:
+            if src_p.is_dir() and not (src_p / "__init__.py").is_file():
+                merge_clean_tree(src_p, site_dir / src_p.name)
+            elif src_p.is_dir():
+                copy_clean_tree(src_p, site_dir / src_p.name)
+            else:
+                shutil.copy2(src_p, site_dir / src_p.name)
+                (site_dir / src_p.name).chmod(0o644)
+        # console scripts the sdist declares (pyproject.toml, or setuptools' entry_points.txt)
+        declared = dict(pyproj.get("project", {}).get("scripts", {}) or {})
+        for ep in sorted(wrksrc.glob("*.egg-info/entry_points.txt")) + sorted(wrksrc.glob("*/*.egg-info/entry_points.txt")):
+            section = ""
+            for line in ep.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("["):
+                    section = line.strip("[]")
+                elif section == "console_scripts" and "=" in line:
+                    k, v = line.split("=", 1)
+                    declared.setdefault(k.strip(), v.strip())
+            break
+        given = {spec.split("=", 1)[0].strip() for spec in args.script}
+        for k, v in sorted(declared.items()):
+            v = v.split("[", 1)[0].strip()
+            if k not in given and ":" in v:
+                args.script.append(f"{k}={v}")
 
     for rel in args.package:
         src_p = wrksrc / rel

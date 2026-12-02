@@ -225,6 +225,8 @@ def parse_openbsd_makefile_vars(paths: Sequence[pathlib.Path]) -> Dict[str, str]
             k, op, val = m.group(1), m.group(2), m.group(3).strip()
             if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                 val = val[1:-1]
+            if op == ":=":      # expanded where it stands, as make does: it may name itself
+                val = expand_openbsd_expr(val, env)
             if op == "+=" and k in env:
                 env[k] = (env[k] + " " + val).strip()
             elif op == "?=" and k in env:
@@ -933,6 +935,11 @@ def _download_and_verify_one_distfile(
                             "15",
                             "--max-time",
                             "600",
+                            # a transfer that crawls (under 2 kB/s for half a minute) gives way to the next address
+                            "--speed-limit",
+                            "2000",
+                            "--speed-time",
+                            "30",
                             "--retry",
                             "2",
                             "-sS",
@@ -946,8 +953,9 @@ def _download_and_verify_one_distfile(
                     )
                     if proc.returncode != 0 or not part.is_file():
                         last_err = proc.stderr.strip() or f"curl exit {proc.returncode}"
-                        # 404 (curl exit 22 with 404) moves straight to fallback URL; transient errors retry
-                        if "404" in last_err:
+                        # 404 (curl exit 22 with 404) and a stalled transfer (exit 28) move straight to the
+                        # fallback URL; transient errors retry
+                        if "404" in last_err or proc.returncode == 28:
                             break
                         continue
                     actual_sz = part.stat().st_size
@@ -1167,6 +1175,14 @@ def extract_archive(archive_path: pathlib.Path, extract_root: pathlib.Path) -> N
 
     if name.endswith(".tar.zst"):
         subprocess.run(["tar", "--zstd", "-xf", str(archive_path), "-C", str(extract_root)], check=True)
+        return
+
+    if name.endswith(".tar.z"):         # compress(1)
+        subprocess.run(["tar", "-xf", str(archive_path), "-C", str(extract_root)], check=True)
+        return
+
+    if name.endswith(".shar.gz"):       # a shell archive unpacks itself
+        subprocess.run(f"gzip -dc {shlex.quote(str(archive_path))} | /bin/sh", shell=True, cwd=str(extract_root), check=True)
         return
 
     if name.endswith(".tar.lz"):
@@ -1516,9 +1532,17 @@ def toolchain_digest(
 
 def host_python_shim_dir() -> pathlib.Path:
     """Directory whose `python3` is this (>=3.11) interpreter, so recipe hooks
-    (`python3 -I "$PORT_DIR/..."`) never fall back to an older system python3."""
+    (`python3 -I "$PORT_DIR/..."`) never fall back to an older system python3; and whose
+    `install` and `strip` are the SDK's, for Makefiles that call them by name (the host's
+    strip cannot strip a lane's programs)."""
     d = REPO_ROOT / ".cache/sdk/host-python"
     d.mkdir(parents=True, exist_ok=True)
+    for tool in ("install", "strip"):
+        shim = d / tool
+        text = f'#!/bin/sh\nexec "{REPO_ROOT}/sdk/bin/obsd-{tool}" "$@"\n'
+        if not shim.is_file() or shim.read_text(encoding="utf-8") != text:
+            shim.write_text(text, encoding="utf-8")
+            shim.chmod(0o755)
     link = d / "python3"
     target = pathlib.Path(sys.executable)
     if not (link.is_symlink() and os.readlink(link) == str(target)):
@@ -1631,6 +1655,10 @@ def make_sdk_env(
     env["INSTALL_DATA"] = f"{install_bin} -c -m 0644"
     env["INSTALL_MAN"] = f"{install_bin} -c -m 0444"
     env["INSTALL_DATA_DIR"] = f"{install_bin} -d -m 0755"
+    # what OpenBSD's ports framework hands every port's make (bsd.port.mk, _INSTALL_MACROS)
+    for kind, mode in (("PROGRAM", "0755"), ("SCRIPT", "0755"), ("DATA", "0644"), ("MAN", "0444")):
+        env[f"BSD_INSTALL_{kind}"] = f"{install_bin} -c -m {mode}"
+        env[f"BSD_INSTALL_{kind}_DIR"] = f"{install_bin} -d -m 0755"
     env["CONFIG_SITE"] = config_site
     env["CMAKE_TOOLCHAIN_FILE"] = cmake_tc
 
@@ -1880,7 +1908,9 @@ def build_single_port(
 
     stage_dir = lane_dir / "stage"
     stage_dir.mkdir(parents=True, exist_ok=True)
-    for sub in ("bin", "sbin", "lib", "lib/pkgconfig", "include", "share", "man", "man/man1"):
+    # the directories OpenBSD's ports framework makes before a port installs (BSD.local.dist)
+    for sub in ("bin", "sbin", "lib", "lib/pkgconfig", "libexec", "include", "info", "share", "share/doc",
+                "share/examples", "share/misc", "man", *(f"man/man{n}" for n in "123456789")):
         (stage_dir / "usr/local" / sub).mkdir(parents=True, exist_ok=True)
 
     stamps_dir = lane_dir / ".stamps"
@@ -1998,7 +2028,7 @@ def build_single_port(
         extract_archive(df_path, src_extract_dir)
 
     wrksrc = detect_wrksrc(src_extract_dir, recipe.get("wrksrc_subdir", ""))
-    if recipe.get("separate_build", recipe.get("build_style") == "meson"):
+    if recipe.get("separate_build", False) or recipe.get("build_style") == "meson":
         wrkbuild = work_port_dir / "build"
         wrkbuild.mkdir(parents=True, exist_ok=True)
     else:
@@ -2066,7 +2096,14 @@ def build_single_port(
         x11_dir=x11_dir,
     )
     guest_arch = env["OBSD_GUEST_ARCH"]
-    exp_args = lambda seq: [str(x).replace("${OBSD_GUEST_ARCH}", guest_arch) for x in seq]
+    env["WRKDIR"] = str(src_extract_dir)        # where the archives were unpacked (WRKSRC is in it, or is it)
+    # ${CC}, ${CFLAGS} and the like in a recipe's argument lists stand for the lane's tools;
+    # any other ${NAME} is passed on as written.
+    arg_vars = {
+        k: env.get(k, "")
+        for k in ("OBSD_GUEST_ARCH", "CC", "CXX", "CPP", "AR", "RANLIB", "LD", "NM", "STRIP", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS")
+    }
+    exp_args = lambda seq: [re.sub(r"\$\{(\w+)\}", lambda m: arg_vars.get(m.group(1), m.group(0)), str(x)) for x in seq]
 
     make_prog = (shutil.which("gmake") or "make") if recipe.get("use_gmake", True) else "make"
     before_snap = snapshot_tree(stage_dir)
@@ -2094,6 +2131,13 @@ def build_single_port(
         env["OBSD_CARGO_MANIFEST_PATH"] = str(manifest_path)
 
         run_step([obsd_cargo, "prepare"], wrkbuild, env, f"{port_name}:cargo-configure")
+        # crates the OpenBSD port has cargo move to the newer versions it ships (MODCARGO_CRATES_UPDATE)
+        upd_crates = expand_openbsd_expr(vendor_env.get("MODCARGO_CRATES_UPDATE", ""), vendor_env).split()
+        if upd_crates:
+            upd_cmd = [obsd_cargo, "update", "--offline", "--manifest-path", str(manifest_path)]
+            for crate in upd_crates:
+                upd_cmd += ["--package", crate]
+            run_step(upd_cmd, wrkbuild, env, f"{port_name}:cargo-update")
 
         for hook in recipe.get("post_configure", []):
             run_step(hook, wrkbuild, env, f"{port_name}:post-configure")
@@ -2210,6 +2254,19 @@ def build_single_port(
             run_step(cfg_cmd, wrkbuild, env, f"{port_name}:configure")
 
         elif style == "cmake":
+            if pal == "emscripten":
+                base_inc = obsd_root / f"build/wasm-{openbsd_version}/include-root-{openbsd_version}"
+            else:
+                lane = f"{openbsd_version}-kern-gate" + ("" if backend == "translate" else f"-emulate-{sdk}")
+                base_inc = obsd_root / f"build/openbsd-boundary/include-roots/{lane}/compiler-include-root-{lane}"
+            # The base system's libraries are part of the runtime and have no files of their own;
+            # CMake's find modules want one, so they get a library with nothing in it.
+            base_lib = lane_dir / "base-stub/libbase.a"
+            if not base_lib.is_file():
+                base_lib.parent.mkdir(parents=True, exist_ok=True)
+                (base_lib.parent / "stub.c").write_text("int obsd_base_stub;\n", encoding="utf-8")
+                run_step([*shlex.split(env["CC"]), "-c", "stub.c", "-o", "stub.o"], base_lib.parent, env, f"{port_name}:base-stub")
+                run_step([*shlex.split(env["AR"]), "rcs", base_lib.name, "stub.o"], base_lib.parent, env, f"{port_name}:base-stub")
             cmake_cmd = [
                 "cmake",
                 "-S",
@@ -2221,6 +2278,8 @@ def build_single_port(
                 "-DCMAKE_INSTALL_PREFIX=/usr/local",
                 "-DCMAKE_INSTALL_MANDIR=/usr/local/man",
                 "-DBUILD_SHARED_LIBS=OFF",
+                f"-DZLIB_INCLUDE_DIR={base_inc}",
+                f"-DZLIB_LIBRARY={base_lib}",
                 *exp_args(recipe.get("cmake_args", [])),
             ]
             run_step(cmake_cmd, wrkbuild, env, f"{port_name}:cmake-configure")

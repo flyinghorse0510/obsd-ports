@@ -54,7 +54,14 @@ configure_args = [
     "--disable-valgrind",
 ]
 
+# In the argument lists of a recipe (configure_args, cmake_args, meson_args, imake_args, make_args,
+# install_args), ${CC}, ${CXX}, ${CPP}, ${AR}, ${RANLIB}, ${LD}, ${NM}, ${STRIP}, ${CFLAGS}, ${CXXFLAGS},
+# ${CPPFLAGS}, ${LDFLAGS} and ${OBSD_GUEST_ARCH} stand for the lane's own; any other ${NAME} is
+# passed on as written (so "--prefix=${DESTDIR}/usr/local" reaches a Makefile unchanged).
+
 # Configure options for build_style = "cmake" and "meson" (passed to `cmake -S/-B` and `meson setup`).
+# cmake is told where the base system's zlib is (its header, and a library file with nothing in it,
+# since the base libraries are part of the runtime).
 # meson always builds outside the sources, against a cross file the build tool writes for the lane;
 # it needs `meson` and `ninja` on the host (PATH, or the Xenocara build's virtual environment).
 cmake_args = []
@@ -75,7 +82,11 @@ install_use_destdir = true     # true -> DESTDIR=<stage>; false -> PREFIX=<stage
 install_args = []
 
 # Optional shell hooks (executed with bash -euo pipefail in WRKBUILD;
-# $WRKSRC, $WRKBUILD, $STAGE_DIR, $PORT_DIR, $VENDOR_PORT_DIR, $PREFIX, $CC, $AR, $JOBS exported)
+# $WRKSRC, $WRKBUILD, $WRKDIR (where the archives were unpacked), $STAGE_DIR, $PORT_DIR,
+# $VENDOR_PORT_DIR, $PREFIX, $CC, $AR, $JOBS exported, and OpenBSD's $BSD_INSTALL_PROGRAM,
+# _SCRIPT, _DATA, _MAN and their _DIR forms; `install` and `strip` on the PATH are the SDK's).
+# wrksrc_subdir = "."  makes the unpacked directory itself the source directory (WRKDIST = ${WRKDIR}).
+# Archives: .tar.gz .tgz .tar.bz2 .tar.xz .tar.zst .tar.lz .tar.Z .tar .zip .shar.gz
 pre_configure = []
 post_configure = []
 pre_build = []

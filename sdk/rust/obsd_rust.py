@@ -1644,7 +1644,7 @@ def prepare_cargo_workspace(
         "",
     ]
 
-    if has_vendored_crates and target_cfg["needs_build_std"]:
+    if target_cfg["needs_build_std"]:
         # `-Z build-std=std,panic_abort` resolves `std`'s own crates (`cfg-if`, `gimli`,
         # `miniz_oxide`, `object`, `hashbrown`, `rustc-demangle`, `compiler_builtins`, etc.)
         # through `[source.crates-io] -> modcargo` when `replace-with = 'modcargo'` is active.
@@ -1658,6 +1658,7 @@ def prepare_cargo_workspace(
                 dst_link = vendor_dir / std_crate.name
                 if not dst_link.exists() and not dst_link.is_symlink():
                     os.symlink(std_crate, dst_link)
+                has_vendored_crates = True      # also for a program with no crates of its own
 
     if has_vendored_crates:
         cfg_lines.extend(

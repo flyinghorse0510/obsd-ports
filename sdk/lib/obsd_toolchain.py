@@ -1916,6 +1916,8 @@ def run_emscripten_cc_driver(argv: List[str], is_cxx: bool) -> int:
 
     with tempfile.TemporaryDirectory(prefix="obsd-cc-") as tmpdir:
         tmp_p = pathlib.Path(tmpdir)
+        if str(out_file) == "/dev/null":        # a configure script asking only whether this links
+            out_file = tmp_p / "dev-null.out"
         ld_inputs: List[str] = []
         ld_extra_flags: List[str] = []
         deferred_shared_archives: List[pathlib.Path] = []
@@ -4076,6 +4078,8 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
 
     with tempfile.TemporaryDirectory(prefix="obsd-darwin-cc-") as tmpdir:
         tmp_p = pathlib.Path(tmpdir)
+        if str(out_file) == "/dev/null":        # a configure script asking only whether this links
+            out_file = tmp_p / "dev-null.out"
         ld_inputs: List[str] = []
         ld_extra_flags: List[str] = []
         deferred_shared_archives: List[pathlib.Path] = []
