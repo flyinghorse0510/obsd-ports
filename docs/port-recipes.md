@@ -14,7 +14,7 @@ vendor_port = "textproc/jq"
 # Topological build dependencies (built & staged into stage/usr/local first)
 depends = ["textproc/oniguruma"]
 
-# "gnu" (./configure) | "simple" | "cmake" | "meson" | "make" | "cargo" | "script"
+# "gnu" (./configure) | "simple" | "cmake" | "meson" | "imake" | "make" | "cargo" | "script"
 build_style = "gnu"
 separate_build = false
 use_gmake = true
@@ -59,6 +59,13 @@ configure_args = [
 # it needs `meson` and `ninja` on the host (PATH, or the Xenocara build's virtual environment).
 cmake_args = []
 meson_args = []
+
+# build_style = "imake" (ports with CONFIGURE_STYLE = imake): the build tool builds imake, tradcpp and
+# OpenBSD's imake configuration for the host once per release, from the sources and patches of the
+# vendor ports devel/imake, devel/tradcpp and devel/imake-cf (in .cache/sdk/host-imake/<release>),
+# runs imake for the OpenBSD target, then make with make_args / make_targets and
+# `make install install.man` (install_target, install_args) into the stage.
+imake_args = []
 
 # Build & install overrides (for build_style = "make" or custom targets)
 make_args = []

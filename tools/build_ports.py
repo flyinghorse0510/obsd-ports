@@ -1696,6 +1696,71 @@ def find_host_tool(name: str, env: Dict[str, str]) -> str:
     return found
 
 
+def ensure_host_imake(openbsd_version: str, x11_dir: pathlib.Path) -> pathlib.Path:
+    """imake, the traditional preprocessor it runs and OpenBSD's imake
+    configuration, built for this machine from the sources and patches of the
+    ports devel/imake, devel/tradcpp and devel/imake-cf of the release."""
+    out = REPO_ROOT / ".cache/sdk/host-imake" / openbsd_version
+    config_dir = out / "lib/X11/config"
+    if (out / "bin/imake").is_file() and (config_dir / "OpenBSD.cf").is_file():
+        return out
+    print(f"[host-imake/{openbsd_version}] building imake for this machine")
+    vendor_ports_dir = REPO_ROOT / "vendor/openbsd/versions" / openbsd_version / "ports"
+    work = out.parent / f"{openbsd_version}.work"
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(out, ignore_errors=True)
+    src: Dict[str, pathlib.Path] = {}
+    for vport in ("devel/tradcpp", "devel/imake", "devel/imake-cf"):
+        if not (vendor_ports_dir / vport / "distinfo").is_file():
+            die(f"imake ports need the vendor port {vport}; run `make import PORT={vport}` first")
+        got = fetch_port_distfiles(
+            {"port": vport, "vendor_port": vport, "port_dir": REPO_ROOT / "ports" / vport, "section": "ports"},
+            openbsd_version,
+        )
+        dest = work / vport.rsplit("/", 1)[-1]
+        dest.mkdir(parents=True)
+        extract_archive(got[0][0], dest)
+        src[vport] = detect_wrksrc(dest, "")
+    (out / "bin").mkdir(parents=True)
+    config_dir.mkdir(parents=True)
+    host_env = dict(os.environ)
+    host_cc = shutil.which("clang") or shutil.which("cc") or "cc"
+
+    tradcpp = out / "bin/tradcpp"
+    c_files = sorted(str(f) for f in src["devel/tradcpp"].glob("*.c"))
+    run_step([host_cc, "-O2", "-w", "-o", str(tradcpp), *c_files], src["devel/tradcpp"], host_env, "host-imake:tradcpp")
+
+    x11_inc = x11_dir / "sdk/usr/X11R6/include"
+    run_step(
+        ["sh", "./configure", f"--prefix={out}", f"XPROTO_CFLAGS=-I{x11_inc}", "XPROTO_LIBS= ", f"RAWCPP={tradcpp}",
+         f"--with-script-preproc-cmd={host_cc} -E"],
+        src["devel/imake"], host_env, "host-imake:configure",
+    )
+    run_step(["make", "install"], src["devel/imake"], host_env, "host-imake:install")
+
+    cf = src["devel/imake-cf"]
+    apply_patch_dir(vendor_ports_dir / "devel/imake-cf/patches", cf, 0, set(), "devel/imake-cf")
+    openbsd_cf = cf / "OpenBSD.cf"
+    openbsd_cf.write_text(
+        openbsd_cf.read_text(encoding="utf-8").replace("${LOCALBASE}", "/usr/local").replace("${X11BASE}", "/usr/X11R6"),
+        encoding="utf-8",
+    )
+    (cf / "site.def").write_text(
+        (cf / "site.def.in").read_text(encoding="utf-8")
+        .replace("@prefix@", "/usr/X11R6")
+        .replace("@FONTROOTDIR@", "/usr/X11R6/lib/X11/fonts")
+        .replace("@ENCODINGSDIR", "${FONTROOTDIR}/encodings"),
+        encoding="utf-8",
+    )
+    for f in cf.iterdir():
+        if f.suffix in (".cf", ".def", ".rules", ".tmpl") and f.name not in ("Motif.rules", "Motif.tmpl"):
+            shutil.copy2(f, config_dir / f.name)
+    for empty in ("host.def", "date.def", "version.def"):
+        (config_dir / empty).touch()
+    shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
 def write_meson_cross_file(path: pathlib.Path, env: Dict[str, str], pal: str) -> None:
     """The meson description of the lane: the SDK's compiler wrappers and an
     OpenBSD target whose programs cannot be run on this machine."""
@@ -2182,6 +2247,43 @@ def build_single_port(
             ]
             run_step(meson_cmd, wrkbuild, env, f"{port_name}:meson-setup")
 
+        elif style == "imake":
+            if x11_dir is None:
+                die(f"{port_name}: build_style='imake' needs the Xenocara build of the lane (--xenocara-build-dir)")
+            imake_root = ensure_host_imake(openbsd_version, x11_dir)
+            env["IMAKECPP"] = str(imake_root / "bin/tradcpp")
+            env["PATH"] = f"{imake_root / 'bin'}:{env['PATH']}"
+            # imake describes the machine it was built for; name the target instead.
+            imake_cmd = [
+                str(imake_root / "bin/imake"),
+                "-DUseInstalled",
+                f"-I{imake_root / 'lib/X11/config'}",
+                "-DPorts",
+                "-U__APPLE__",
+                "-U__DARWIN__",
+                "-Ulinux",
+                "-U__linux__",
+                "-D__OpenBSD__",
+                *(["-D__aarch64__"] if pal == "darwin" else []),
+                *exp_args(recipe.get("imake_args", [])),
+            ]
+            imake_make_args = [
+                f"IMAKE={' '.join(shlex.quote(a) for a in imake_cmd[:1] + imake_cmd[3:])}",
+                f"IRULESRC={imake_root / 'lib/X11/config'}",
+                f"CC={env['CC']}",
+                f"CXX={env['CXX']}",
+                f"AR={env['AR']} clq",
+                f"RANLIB={env['RANLIB']}",
+                f"INSTALL={env['INSTALL']}",
+                "MKDIRHIER=mkdir -p",
+                f"CDEBUGFLAGS={env['CFLAGS']}",
+                f"CXXDEBUGFLAGS={env['CXXFLAGS']}",
+                f"EXTRA_LDOPTIONS={env['LDFLAGS']}",
+            ]
+            run_step(imake_cmd, wrkbuild, env, f"{port_name}:imake")
+            run_step([make_prog, *imake_make_args, "Makefiles"], wrkbuild, env, f"{port_name}:imake-makefiles")
+            run_step([make_prog, *imake_make_args, "includes"], wrkbuild, env, f"{port_name}:imake-includes")
+
         elif style == "make":
             pass
         else:
@@ -2200,6 +2302,9 @@ def build_single_port(
             run_step(["cmake", "--build", str(wrkbuild), "-j", str(jobs), *exp_args(recipe.get("make_args", []))], wrkbuild, env, f"{port_name}:cmake-build")
         elif style == "meson":
             run_step([meson_bin, "compile", "-C", str(wrkbuild), "-j", str(jobs)], wrkbuild, env, f"{port_name}:meson-compile")
+        elif style == "imake":
+            m_cmd = [make_prog, f"-j{jobs}", *imake_make_args, *exp_args(recipe.get("make_args", [])), *exp_args(recipe.get("make_targets", []))]
+            run_step(m_cmd, wrkbuild, env, f"{port_name}:make")
         else:
             m_cmd = [make_prog, f"-j{jobs}", *exp_args(recipe.get("make_args", [])), *exp_args(recipe.get("make_targets", []))]
             run_step(m_cmd, wrkbuild, env, f"{port_name}:make")
@@ -2215,6 +2320,10 @@ def build_single_port(
             inst_env = dict(env)
             inst_env["DESTDIR"] = str(stage_dir)
             run_step([meson_bin, "install", "--no-rebuild", "-C", str(wrkbuild)], wrkbuild, inst_env, f"{port_name}:meson-install")
+        elif style == "imake":
+            i_cmd = [make_prog, *imake_make_args, f"DESTDIR={stage_dir}", *exp_args(recipe.get("install_args", [])),
+                     *str(recipe.get("install_target", "install install.man")).split()]
+            run_step(i_cmd, wrkbuild, env, f"{port_name}:install")
         else:
             inst_target = recipe.get("install_target", "install")
             if inst_target:
