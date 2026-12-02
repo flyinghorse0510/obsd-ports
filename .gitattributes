@@ -1,0 +1,2 @@
+# The official OpenBSD ports archives are kept in the repository through Git LFS.
+vendor/openbsd/archives/*/ports.tar.gz filter=lfs diff=lfs merge=lfs -text

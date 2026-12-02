@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 import_port.py -- Import unmodified OpenBSD port subtrees (<category>/<port>)
-from the SHA256-verified official release `ports.tar.gz` archives into
+from the SHA256-verified official release `ports.tar.gz` archives (the
+repository's Git LFS copies, or downloads with `--upstream`) into
 `vendor/openbsd/versions/<ver>/ports/<category>/<port>/` and record their exact
 SHA256 digests in `tools/audit/vendor-baseline.tsv`.
 
@@ -38,10 +39,10 @@ def import_ports_for_version(
     repo_root: pathlib.Path,
     row: dict,
     portpaths: List[str],
+    upstream: bool = False,
 ) -> None:
     ver = row["version"]
-    tar_path = repo_root / ".cache/openbsd" / ver / "ports.tar.gz"
-    sync_mod.download_and_verify(row["ports_url"], tar_path, row["ports_sha256"])
+    tar_path = sync_mod.ports_archive(repo_root, row, upstream)
 
     vendor_ports_dir = repo_root / row["vendor_dir"]
     wanted_prefixes = [f"ports/{p}/" for p in portpaths]
@@ -108,6 +109,8 @@ def main() -> int:
         default="all",
         help="OpenBSD release version (7.8, 7.9, 8.0, comma-separated e.g. 7.9,8.0, or all)",
     )
+    ap.add_argument("--upstream", action="store_true",
+                    help="download the official ports.tar.gz instead of using the repository's Git LFS copy")
     ap.add_argument("ports", nargs="+", help="Port path(s) <category>/<name> [...]")
     args = ap.parse_args()
 
@@ -125,7 +128,7 @@ def main() -> int:
         selected = [by_ver[v] for v in wanted_vers]
 
     for row in selected:
-        import_ports_for_version(repo_root, row, portpaths)
+        import_ports_for_version(repo_root, row, portpaths, args.upstream)
 
     total = sync_mod.refresh_vendor_baseline(repo_root)
     print(f"[import-port] updated tools/audit/vendor-baseline.tsv ({total} immutable vendor files)")

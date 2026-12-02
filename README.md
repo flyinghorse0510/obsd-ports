@@ -157,7 +157,9 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 # Search the full ~10,750-port OpenBSD release catalog
 make list-catalog OPENBSD_VERSION=8.0 FILTER=jq
 
-# Import an unmodified OpenBSD port subtree for all active releases (7.8 + 7.9 + 8.0)
+# Import an unmodified OpenBSD port subtree for all active releases (7.8 + 7.9 + 8.0).
+# The official ports.tar.gz archives come from the repository's Git LFS copies
+# (`git lfs pull` once after cloning); UPSTREAM=1 downloads them from OpenBSD instead.
 make import PORT=textproc/jq
 
 # List declared port recipes under ports/ + extra/ (or extra/ only) and their lane build status

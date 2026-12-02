@@ -4,8 +4,10 @@ sync_openbsd_ports.py -- Idempotent synchronizer for official OpenBSD release
 ports.tar.gz archives (7.8, 7.9, ...).
 
 1. Reads release URLs and pinned SHA256 digests from `config/versions/index.tsv`.
-2. Downloads into `.cache/openbsd/<ver>/ports.tar.gz` (if absent) and verifies
-   exact SHA256.
+2. Takes `vendor/openbsd/archives/<ver>/ports.tar.gz`, the copy the repository
+   keeps through Git LFS, and verifies its exact SHA256.  With `--upstream` it
+   downloads the official archive into `.cache/openbsd/<ver>/ports.tar.gz`
+   instead (if absent) and verifies that.
 3. Extracts `ports/infrastructure/db/network.conf` into
    `vendor/openbsd/versions/<ver>/ports/infrastructure/db/network.conf`
    (unmodified upstream mirror table).
@@ -90,6 +92,36 @@ def download_and_verify(url: str, dest: pathlib.Path, expected_sha256: str) -> N
         )
     part.replace(dest)
     print(f"[sync-vendor] verified {dest} (sha256={actual[:16]}...)")
+
+
+ARCHIVE_DIR = "vendor/openbsd/archives"
+LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"
+
+
+def ports_archive(repo_root: pathlib.Path, row: Dict[str, str], upstream: bool = False) -> pathlib.Path:
+    """The release's ports.tar.gz, checked against the digest in index.tsv: the copy kept
+    in the repository through Git LFS, or, only when asked for, a download of the
+    official one."""
+    ver = row["version"]
+    if upstream:
+        tar_path = repo_root / ".cache/openbsd" / ver / "ports.tar.gz"
+        download_and_verify(row["ports_url"], tar_path, row["ports_sha256"])
+        return tar_path
+    stored = repo_root / ARCHIVE_DIR / ver / "ports.tar.gz"
+    other = f"or pass --upstream (make ... UPSTREAM=1) to download {row['ports_url']}"
+    if not stored.is_file():
+        raise SystemExit(f"[sync-vendor] {stored} is missing: run `git lfs pull` in {repo_root}, {other}")
+    with stored.open("rb") as f:
+        if f.read(len(LFS_POINTER)) == LFS_POINTER:
+            raise SystemExit(
+                f"[sync-vendor] {stored} is a Git LFS pointer, not the archive: "
+                f"install git-lfs and run `git lfs pull` in {repo_root}, {other}"
+            )
+    actual = sha256_file(stored)
+    if actual != row["ports_sha256"]:
+        raise SystemExit(f"[sync-vendor] SHA256 mismatch for {stored}: expected {row['ports_sha256']}, got {actual}")
+    print(f"[sync-vendor] verified {stored} (sha256={actual[:16]}...)")
+    return stored
 
 
 def join_makefile_lines(text: str) -> Dict[str, str]:
@@ -258,6 +290,8 @@ def index_ports_tarball(
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", default="all", help="OpenBSD version to sync (default: all)")
+    ap.add_argument("--upstream", action="store_true",
+                    help="download the official ports.tar.gz instead of using the repository's Git LFS copy")
     args = ap.parse_args()
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -268,8 +302,7 @@ def main() -> int:
 
     for row in selected:
         ver = row["version"]
-        tar_path = repo_root / ".cache/openbsd" / ver / "ports.tar.gz"
-        download_and_verify(row["ports_url"], tar_path, row["ports_sha256"])
+        tar_path = ports_archive(repo_root, row, args.upstream)
         vendor_ports_dir = repo_root / row["vendor_dir"]
         catalog_tsv_path = repo_root / row["catalog_tsv"]
         print(f"[sync-vendor] indexing OpenBSD {ver} ports catalog from {tar_path.name} ...")
