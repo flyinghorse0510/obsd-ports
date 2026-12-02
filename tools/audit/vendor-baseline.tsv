@@ -201,6 +201,10 @@ version	relpath	sha256	size
 7.8	vendor/openbsd/versions/7.8/ports/fonts/terminus-font/pkg/DESCR	15f7a0d7c515e9d9a7db8ac991aaefd0e627f1cc2f77a77761d1091b04e6dbd8	218
 7.8	vendor/openbsd/versions/7.8/ports/fonts/terminus-font/pkg/PLIST	a170f650f176bdf9d8ef83d405e622e281db3344301ae498f70d0efadba257ac	10809
 7.8	vendor/openbsd/versions/7.8/ports/fonts/terminus-font/pkg/README	dc93f8ae900bbbe57505ff9b873ae1d62213f0f2c653e50a0ecd63986068c4ec	1058
+7.8	vendor/openbsd/versions/7.8/ports/fonts/unifont/Makefile	607b6f3cddc94dbd16dd02ac3acdb9facdd142de04736043788eb379df0b99e2	946
+7.8	vendor/openbsd/versions/7.8/ports/fonts/unifont/distinfo	a19a99763baa9a907b4f83a4b629aff868669ba66bc89efc50ddc0c7ea240d9b	479
+7.8	vendor/openbsd/versions/7.8/ports/fonts/unifont/pkg/DESCR	2a4056e68654391a58a01dade8e6d961968bc143eaf1d8d1603fed3635af0d57	260
+7.8	vendor/openbsd/versions/7.8/ports/fonts/unifont/pkg/PLIST	0b80a26716b5623f8ee886a4d48de0bbea0e1f6e3220c26ebd0d66e7043cbdb3	185
 7.8	vendor/openbsd/versions/7.8/ports/fonts/zh-wqy-zenhei-ttf/Makefile	03aff8d91139a422fc2bc745b55db179ea4c41df0733f632e5af51979e7a5f68	520
 7.8	vendor/openbsd/versions/7.8/ports/fonts/zh-wqy-zenhei-ttf/distinfo	1951458608ebb2b0f702c4eb72404a3996a0c00e61e5b432f38515332279560a	123
 7.8	vendor/openbsd/versions/7.8/ports/fonts/zh-wqy-zenhei-ttf/pkg/DESCR	48e0f10a5c4a9a15db1af800464613cc90ba525c0221d9c96ab59227c1ebf1b5	443
@@ -776,6 +780,10 @@ version	relpath	sha256	size
 7.9	vendor/openbsd/versions/7.9/ports/fonts/terminus-font/pkg/DESCR	15f7a0d7c515e9d9a7db8ac991aaefd0e627f1cc2f77a77761d1091b04e6dbd8	218
 7.9	vendor/openbsd/versions/7.9/ports/fonts/terminus-font/pkg/PLIST	a170f650f176bdf9d8ef83d405e622e281db3344301ae498f70d0efadba257ac	10809
 7.9	vendor/openbsd/versions/7.9/ports/fonts/terminus-font/pkg/README	dc93f8ae900bbbe57505ff9b873ae1d62213f0f2c653e50a0ecd63986068c4ec	1058
+7.9	vendor/openbsd/versions/7.9/ports/fonts/unifont/Makefile	f9389c162849d93cead8d3e9ecab5ce08d620e477baa23348b88301b9f01d407	896
+7.9	vendor/openbsd/versions/7.9/ports/fonts/unifont/distinfo	bf9e655ba23ec1b2aa7651a8ae174701457b551b494f48855e9cf21d03c38458	479
+7.9	vendor/openbsd/versions/7.9/ports/fonts/unifont/pkg/DESCR	2a4056e68654391a58a01dade8e6d961968bc143eaf1d8d1603fed3635af0d57	260
+7.9	vendor/openbsd/versions/7.9/ports/fonts/unifont/pkg/PLIST	0b80a26716b5623f8ee886a4d48de0bbea0e1f6e3220c26ebd0d66e7043cbdb3	185
 7.9	vendor/openbsd/versions/7.9/ports/fonts/zh-wqy-zenhei-ttf/Makefile	03aff8d91139a422fc2bc745b55db179ea4c41df0733f632e5af51979e7a5f68	520
 7.9	vendor/openbsd/versions/7.9/ports/fonts/zh-wqy-zenhei-ttf/distinfo	1951458608ebb2b0f702c4eb72404a3996a0c00e61e5b432f38515332279560a	123
 7.9	vendor/openbsd/versions/7.9/ports/fonts/zh-wqy-zenhei-ttf/pkg/DESCR	48e0f10a5c4a9a15db1af800464613cc90ba525c0221d9c96ab59227c1ebf1b5	443
@@ -1406,6 +1414,10 @@ version	relpath	sha256	size
 8.0	vendor/openbsd/versions/8.0/ports/fonts/terminus-font/pkg/DESCR	15f7a0d7c515e9d9a7db8ac991aaefd0e627f1cc2f77a77761d1091b04e6dbd8	218
 8.0	vendor/openbsd/versions/8.0/ports/fonts/terminus-font/pkg/PLIST	a170f650f176bdf9d8ef83d405e622e281db3344301ae498f70d0efadba257ac	10809
 8.0	vendor/openbsd/versions/8.0/ports/fonts/terminus-font/pkg/README	dc93f8ae900bbbe57505ff9b873ae1d62213f0f2c653e50a0ecd63986068c4ec	1058
+8.0	vendor/openbsd/versions/8.0/ports/fonts/unifont/Makefile	06cfb88de54cb714343476cc952b0208094467f724423f2d05d1c40f3aa4f2fd	896
+8.0	vendor/openbsd/versions/8.0/ports/fonts/unifont/distinfo	42d4e8f702b8a1871cc8e499e9739a70cb39787eda3337c882d6155617a78774	479
+8.0	vendor/openbsd/versions/8.0/ports/fonts/unifont/pkg/DESCR	2a4056e68654391a58a01dade8e6d961968bc143eaf1d8d1603fed3635af0d57	260
+8.0	vendor/openbsd/versions/8.0/ports/fonts/unifont/pkg/PLIST	0b80a26716b5623f8ee886a4d48de0bbea0e1f6e3220c26ebd0d66e7043cbdb3	185
 8.0	vendor/openbsd/versions/8.0/ports/fonts/zh-wqy-zenhei-ttf/Makefile	03aff8d91139a422fc2bc745b55db179ea4c41df0733f632e5af51979e7a5f68	520
 8.0	vendor/openbsd/versions/8.0/ports/fonts/zh-wqy-zenhei-ttf/distinfo	1951458608ebb2b0f702c4eb72404a3996a0c00e61e5b432f38515332279560a	123
 8.0	vendor/openbsd/versions/8.0/ports/fonts/zh-wqy-zenhei-ttf/pkg/DESCR	48e0f10a5c4a9a15db1af800464613cc90ba525c0221d9c96ab59227c1ebf1b5	443

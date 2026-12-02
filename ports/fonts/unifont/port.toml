@@ -1,0 +1,12 @@
+port = "fonts/unifont"
+only_for_pals = ["emscripten", "darwin"]
+build_style = "script"
+
+# The port's files are four OpenType fonts, not an archive: nothing is unpacked,
+# and they are installed from the fetched files under the names the OpenBSD
+# port's do-extract and do-install give them (pkg/PLIST).
+extract_only = ["nothing: the fonts are installed as fetched"]
+
+build_cmd = [
+    "V=$(sed -n 's/^V =[[:space:]]*//p' \"$VENDOR_PORT_DIR/Makefile\") && install -d -m 0755 \"$STAGE_DIR/usr/local/share/fonts/unifont\" && for f in unifont unifont_csur unifont_jp unifont_upper; do install -c -m 0644 \"$OBSD_PORTS_ROOT/.cache/distfiles/$f-$V.otf\" \"$STAGE_DIR/usr/local/share/fonts/unifont/$f.otf\" || exit 1; done",
+]

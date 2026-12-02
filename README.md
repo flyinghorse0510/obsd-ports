@@ -35,7 +35,7 @@ All build outputs isolate cleanly under `build/openbsd/<OPENBSD_VERSION>/<COMPAT
 
   `make build`/`package` stop with the exact missing paths and the command to produce them. On both WASM64 and Darwin (`emulate/darwin` & `translate/darwin`), X11/GUI ports (`x11/*`, `devel/fox`, `textproc/mupdf`, `www/dillo`, `www/links`, `games/ace`) also consume the out-of-tree Xenocara X11R6 + static Mesa 25.0.7 `softpipe` SDK (`OBSD_X11_BUILD_DIR`, defaulting to `/var/tmp/sonvori-xenocara/build-<rel>` on WASM64 and `/var/tmp/sonvori-xenocara/build-darwin/<rel>/<backend>-darwin-<sdk>` on Darwin). Port stamps fold in a content digest of `sdk/`, `include-root-<v>`, the active Xenocara SDK, and the compiler toolchain, so a `libobsdcompat` or Xenocara header change rebuilds dependent ports instead of leaving stale objects.
 
-## Built & Verified Ports Catalog (98 Ports on OpenBSD 8.0, 85 on 7.9, 84 on 7.8 — 100% Parity Across WASM64 & Darwin)
+## Built & Verified Ports Catalog (99 Ports on OpenBSD 8.0, 86 on 7.9, 85 on 7.8 — 100% Parity Across WASM64 & Darwin)
 
 All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-cargo` across WASM64 (`emulate/emscripten`) and Darwin arm64 Mach-O (`translate/darwin` `macosx` & `emulate/darwin` `iphonesimulator`/`iphoneos`), including native C++17/23 `libc++.a` + `libc++abi.a`, WASM `-msimd128` & ARM64 NEON quantized tensor kernels, hermetic `-Z build-std=std,panic_abort` Rust cross-compilation (`wasm64-unknown-openbsd` + `aarch64-apple-{darwin,ios-sim,ios}`), `B_lib` shared static archive deduplication (`libobsdports-shared-*`), and per-exec constructor/`thread_local!` banking (`ObsdGuestBankPass` on `emulate/darwin`) into **132 localized applet closures** on OpenBSD `8.0` (**130** on `7.9`, **129** on `7.8`; **189/183/179** static paths plus dynamic `coreutils` `g*` & `mupdf`/`mutool` multi-call aliases), pure-Python site-packages, static `.a` developer libraries, headers, `pkg-config` `.pc` metadata, fonts, completions, configs, and manual pages:
 
@@ -63,6 +63,7 @@ All ports compile with `sdk/bin/obsd-cc`, `sdk/bin/obsd-c++`, and `sdk/bin/obsd-
 | `textproc/mupdf` | `1.26.10` | `1.27.2` | `1.28.5` | Unified multi-call `mupdf` (`mupdf-x11` viewer) + `mutool` + `muraster` PDF/EPUB/XPS suite |
 | `games/ace` | `1.4` | `1.4` | `1.4` | `canfield`, `freecell`, `golf`, `mastermind`, `merlin`, `minesweeper`, `pegged`, `solitaire`, `taipei`, `taipedit`, `thornq` (`ace-*` X11 card/puzzle suite) |
 | `fonts/terminus-font` | `4.49.1` | `4.49.1` | `4.49.1` | Terminus crisp X11 bitmap fonts (`.pcf.gz`) |
+| `fonts/unifont` | `16.0.04` | `17.0.03` | `17.0.05` | GNU Unifont OpenType fonts for the whole Basic Multilingual Plane and beyond (`unifont.otf`, `unifont_upper.otf`, `unifont_jp.otf`, `unifont_csur.otf`) |
 | `fonts/zh-wqy-zenhei-ttf` | `0.9.45` | `0.9.45` | `0.9.45` | WenQuanYi Zen Hei CJK TrueType/TTC font (`wqy-zenhei.ttc`) |
 | **Python 3 & Pure-Python Ecosystem** | | | | |
 | `lang/python/3` | `3.12.11` | `3.13.13` | `3.14.7` | `python3.{12,13,14}`, `python3`, `python`, `pydoc3` (static WASM64 & Darwin CPython: LibreSSL `ssl`/`hashlib`, `sqlite3`, `asyncio`, `subprocess`, `pty`/`termios`, `readline`, `curses`, `zlib`/`bz2`/`lzma`, `pyexpat`) |
@@ -179,7 +180,7 @@ make package COMPAT_PAL=darwin COMPAT_BACKEND=translate COMPAT_SDK=macosx OPENBS
 make package COMPAT_PAL=darwin COMPAT_BACKEND=emulate COMPAT_SDK=iphonesimulator OPENBSD_VERSION=8.0
 make package COMPAT_PAL=darwin COMPAT_BACKEND=emulate COMPAT_SDK=iphoneos OPENBSD_VERSION=8.0
 
-# Run SDK + full 84/85/98-port WASM64 & Darwin verification suites (Wave-1..Wave-5 Extra AI Agents)
+# Run SDK + full 85/86/99-port WASM64 & Darwin verification suites (Wave-1..Wave-5 Extra AI Agents)
 make check OPENBSD_VERSION=8.0
 make check OPENBSD_VERSION=7.9
 make check OPENBSD_VERSION=7.8

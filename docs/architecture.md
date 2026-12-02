@@ -42,7 +42,7 @@ obsd-ports/
 
 ## 3D Matrix (`OPENBSD_VERSION x COMPAT_BACKEND x COMPAT_PAL` = 15 Matrix Cells) & `extra/` Section
 
-1. **Release Axis (`config/versions/index.tsv`)**: OpenBSD `8.0` (`98` WASM64 & Darwin ports: `95` `ports/*` + `3` `extra/*`), `7.9` (`85` WASM64 & Darwin ports: `82` `ports/*` + `3` `extra/*`), and `7.8` (`84` WASM64 & Darwin ports: `81` `ports/*` + `3` `extra/*`).
+1. **Release Axis (`config/versions/index.tsv`)**: OpenBSD `8.0` (`99` WASM64 & Darwin ports: `96` `ports/*` + `3` `extra/*`), `7.9` (`86` WASM64 & Darwin ports: `83` `ports/*` + `3` `extra/*`), and `7.8` (`85` WASM64 & Darwin ports: `82` `ports/*` + `3` `extra/*`).
 2. **Backend x PAL Matrix (`config/matrix/index.tsv`)**: Canonical 5 cells (`3 x 5 = 15` matrix cells):
    - `emulate/{emscripten,wasi,darwin}` (`COMPAT_PRODUCES_APPLETS := 1`, relocatable multi-call applet closures; `emulate/emscripten` active WASM64 lane, `emulate/darwin` active multi-core banked iOS/iPadOS lane via `COMPAT_SDK=iphonesimulator|iphoneos` enforcing strict W^X zero-JIT invariants, `ObsdGuestBankPass`, and shared `libobsdx11` / `libobsdports-shared` deduplication).
    - `translate/{darwin,linux}` (`COMPAT_PRODUCES_APPLETS := 0`, standalone boundary executables + dual-emitted localized `applets/*.o` bundle closures on `translate/darwin` via `COMPAT_SDK=macosx`).
