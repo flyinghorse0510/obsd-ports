@@ -3904,6 +3904,9 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
             link_items.append(("lib", a[2:]))
             i += 1
             continue
+        if a == "-z" and i + 1 < len(argv):      # an ELF linker's option (relro, now), given without -Wl
+            i += 2
+            continue
         if a.startswith("-Wl,"):
             wl_parts = a[4:].split(",")
             idx_w = 0
@@ -4022,6 +4025,11 @@ def run_darwin_cc_driver(argv: List[str], is_cxx: bool) -> int:
     prefix_cf, suffix_cf = tc.split_compile_flags(
         is_cxx=is_cxx, preprocess_only=mode_preprocess, is_asm=asm_mode
     )
+    # OpenBSD's clang takes C++ as gnu++17 unless told otherwise; the host's starts lower.
+    # It goes first, so a -std of the port's own still wins.
+    languages = [argv[n + 1] for n, a in enumerate(argv[:-1]) if a == "-x"] + [a[2:] for a in argv if a.startswith("-x") and len(a) > 2]
+    if is_cxx and not asm_mode and all(lang.startswith("c++") for lang in languages):
+        prefix_cf = ["-std=gnu++17", *prefix_cf]
     target_flags = shlex.split(tc.emulate_info["target_flags"]) if tc.backend == "emulate" else []
 
     # Mode 1: Preprocess / Compile-only (`-E`, `-M`, `-MM`, `-c`, `-S`)

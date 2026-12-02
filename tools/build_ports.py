@@ -1843,6 +1843,18 @@ def run_step(cmd: Sequence[str] | str, cwd: pathlib.Path, env: Dict[str, str], d
         die(f"{desc} failed with exit code {proc.returncode} in {cwd}")
 
 
+def stage_libtool_files(stage_dir: pathlib.Path) -> None:
+    """A libtool file names the libraries it needs by where they are installed
+    (/usr/local/lib/libogg.la), and libtool opens that path on the host: name the staged file."""
+    lib = (stage_dir / "usr/local/lib").resolve()
+    for la in lib.glob("*.la"):
+        text = la.read_text(encoding="utf-8", errors="replace")
+        fixed = re.sub(r"(?m)^dependency_libs=.*$",
+                       lambda m: re.sub(r"(?<=[ '])/usr/local/lib/", f"{lib}/", m.group(0)), text)
+        if fixed != text:
+            la.write_text(fixed, encoding="utf-8")
+
+
 def snapshot_tree(root: pathlib.Path) -> Dict[str, Tuple[int, int]]:
     snap: Dict[str, Tuple[int, int]] = {}
     if not root.exists():
@@ -2295,6 +2307,9 @@ def build_single_port(
                 "-DBUILD_SHARED_LIBS=OFF",
                 f"-DZLIB_INCLUDE_DIR={base_inc}",
                 f"-DZLIB_LIBRARY={base_lib}",
+                f"-DOPENSSL_INCLUDE_DIR={base_inc}",
+                f"-DOPENSSL_CRYPTO_LIBRARY={base_lib}",
+                f"-DOPENSSL_SSL_LIBRARY={base_lib}",
                 *exp_args(recipe.get("cmake_args", [])),
             ]
             run_step(cmake_cmd, wrkbuild, env, f"{port_name}:cmake-configure")
@@ -2408,6 +2423,7 @@ def build_single_port(
 
     for hook in recipe.get("post_install", []):
         run_step(hook, wrkbuild, env, f"{port_name}:post-install")
+    stage_libtool_files(stage_dir)
 
     after_snap = snapshot_tree(stage_dir)
     installed_files = sorted(

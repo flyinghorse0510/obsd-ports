@@ -142,6 +142,21 @@ def main() -> int:
             dist_version = proj.get("version", "")
 
     if not dist_name or not dist_version:
+        # an archive of the repository, not an sdist: no PKG-INFO, and often no version in pyproject.toml
+        setup_text = "".join(f.read_text(encoding="utf-8", errors="replace")
+                             for f in (wrksrc / "setup.cfg", wrksrc / "setup.py") if f.is_file())
+        stem, _, tail = wrksrc.name.rpartition("-")
+        if not dist_name:
+            m = re.search(r"""^\s*name\s*=\s*["']?([\w.-]+)""", setup_text, re.M)
+            dist_name = m.group(1) if m else stem
+        if not dist_version and re.fullmatch(r"v?\d[\w.]*", tail) and not re.fullmatch(r"[0-9a-f]{40}", tail):
+            dist_version = tail.removeprefix("v")       # the directory is <name>-<version>
+        if not dist_version:
+            tops = "".join(f.read_text(encoding="utf-8", errors="replace") for f in sorted(wrksrc.glob("*.py")))
+            m = (re.search(r"""^\s*version\s*=\s*["'](\d[\w.]*)""", setup_text, re.M)
+                 or re.search(r"""^__version__\s*=\s*["']([^"']+)""", tops, re.M))
+            dist_version = m.group(1) if m else ""
+    if not dist_name or not dist_version:
         raise SystemExit(f"install_pure_python: could not determine Name/Version in {wrksrc}")
 
     if args.auto:
