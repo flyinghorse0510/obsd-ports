@@ -53,6 +53,11 @@ sys.path.insert(0, str(REPO_ROOT / "tools/config"))
 import obsd_versions  # noqa: E402  (release axis from config/versions/index.tsv)
 import obsd_env  # noqa: E402  (EMSDK_PYTHON pinning)
 
+# The base system's libraries a port may look for by file: the wrapper's own list
+# (BASE_OPENBSD_LIBS in sdk/lib/obsd_toolchain.py).
+BASE_LIBS = ("c", "m", "pthread", "util", "kvm", "z", "curses", "ncurses", "ncursesw", "tinfo", "termcap", "termlib",
+             "edit", "readline", "expat", "cbor", "crypto", "ssl", "tls", "event")
+
 DISTINFO_SHA256_RE = re.compile(r"^SHA256\s*\((.+)\)\s*=\s*(\S+)\s*$")
 DISTINFO_SIZE_RE = re.compile(r"^SIZE\s*\((.+)\)\s*=\s*(\d+)\s*$")
 VAR_ASSIGN_RE = re.compile(r"^([A-Za-z0-9_.+-]+?)\s*([+?:!]?=)\s*(.*)$")
@@ -2236,15 +2241,37 @@ def build_single_port(
             if not os.path.islink(patched) and os.stat(patched).st_mtime > patched_at:
                 os.utime(patched, (patched_at, patched_at))
 
+    # The base system's /usr as files, for a configure script or CMake that looks for a file before it
+    # asks the compiler (--with-ssl=${BASE_ROOT}/usr): the headers, and for each base library one with
+    # nothing in it, the libraries themselves being part of the runtime.
+    if pal == "emscripten":
+        base_inc = obsd_root / f"build/wasm-{openbsd_version}/include-root-{openbsd_version}"
+    else:
+        lane = f"{openbsd_version}-kern-gate" + ("" if backend == "translate" else f"-emulate-{sdk}")
+        base_inc = obsd_root / f"build/openbsd-boundary/include-roots/{lane}/compiler-include-root-{lane}"
+    base_root = lane_dir / "base-root"
+    base_lib = base_root / "usr/lib/libc.a"
+    if not base_lib.is_file():
+        base_lib.parent.mkdir(parents=True, exist_ok=True)
+        (base_lib.parent / "stub.c").write_text("int obsd_base_stub;\n", encoding="utf-8")
+        run_step([*shlex.split(env["CC"]), "-c", "stub.c", "-o", "stub.o"], base_lib.parent, env, f"{port_name}:base-root")
+        run_step([*shlex.split(env["AR"]), "rcs", base_lib.name, "stub.o"], base_lib.parent, env, f"{port_name}:base-root")
+        for name in BASE_LIBS:
+            if name != "c":
+                shutil.copy(base_lib, base_lib.with_name(f"lib{name}.a"))
+        (base_root / "usr/include").symlink_to(base_inc)
+    env["OBSD_BASE_ROOT"] = str(base_root)
+
     # ${CC}, ${CFLAGS} and the like in a recipe's argument lists stand for the lane's tools,
     # ${WRKDIR}, ${WRKSRC} and ${WRKBUILD} for the port's work directories; ${LIBTOOL} for the
     # libtool devel/libtool installs (OpenBSD hands every port its system libtool this way);
-    # any other ${NAME} is passed on as written.
+    # ${BASE_ROOT} for the directory above; any other ${NAME} is passed on as written.
     arg_vars = {
         k: env.get(k, "")
         for k in ("OBSD_GUEST_ARCH", "CC", "CXX", "CPP", "AR", "RANLIB", "LD", "NM", "STRIP", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
                   "WRKDIR", "WRKSRC", "WRKBUILD", "LIBTOOL")
     }
+    arg_vars["BASE_ROOT"] = str(base_root)
     exp_args = lambda seq: [re.sub(r"\$\{(\w+)\}", lambda m: arg_vars.get(m.group(1), m.group(0)), str(x)) for x in seq]
 
     make_prog = (shutil.which("gmake") or "make") if recipe.get("use_gmake", True) else "make"
@@ -2417,19 +2444,6 @@ def build_single_port(
             run_step(cfg_cmd, wrkbuild, env, f"{port_name}:configure")
 
         elif style == "cmake":
-            if pal == "emscripten":
-                base_inc = obsd_root / f"build/wasm-{openbsd_version}/include-root-{openbsd_version}"
-            else:
-                lane = f"{openbsd_version}-kern-gate" + ("" if backend == "translate" else f"-emulate-{sdk}")
-                base_inc = obsd_root / f"build/openbsd-boundary/include-roots/{lane}/compiler-include-root-{lane}"
-            # The base system's libraries are part of the runtime and have no files of their own;
-            # CMake's find modules want one, so they get a library with nothing in it.
-            base_lib = lane_dir / "base-stub/libbase.a"
-            if not base_lib.is_file():
-                base_lib.parent.mkdir(parents=True, exist_ok=True)
-                (base_lib.parent / "stub.c").write_text("int obsd_base_stub;\n", encoding="utf-8")
-                run_step([*shlex.split(env["CC"]), "-c", "stub.c", "-o", "stub.o"], base_lib.parent, env, f"{port_name}:base-stub")
-                run_step([*shlex.split(env["AR"]), "rcs", base_lib.name, "stub.o"], base_lib.parent, env, f"{port_name}:base-stub")
             cmake_cmd = [
                 "cmake",
                 "-S",
