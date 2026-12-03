@@ -2207,6 +2207,7 @@ def build_single_port(
             crlf_path.write_bytes(crlf_path.read_bytes().replace(b"\r\n", b"\n"))
 
     skip_patches = set(recipe.get("skip_vendor_patches", []))
+    patched_at = int(time.time())
     if recipe.get("apply_dist_patches", True):
         for dp_path, dp_fn, dp_strip in dist_patches_to_apply:
             if dp_fn in skip_patches or dp_path.name in skip_patches:
@@ -2226,6 +2227,14 @@ def build_single_port(
             vendor_patch_root = detect_wrksrc(src_extract_dir, recipe["patch_subdir"]) if recipe.get("patch_subdir") else wrksrc
             apply_patch_dir(vendor_port_dir / "patches", vendor_patch_root, pstrip, skip_patches, f"vendor/{vport}/patches")
         apply_patch_dir(port_dir / local_pdir, wrksrc, pstrip, set(recipe.get("skip_patches", [])), f"ports/{port_name}/{local_pdir}")
+
+    # The patched files get one time.  Patched a second apart, a patched configure.in was newer than a
+    # patched Makefile.in, and make ran the host's automake on the port (devel/smpeg, now and then).
+    for dirpath, _dirnames, filenames in os.walk(src_extract_dir):
+        for nm in filenames:
+            patched = os.path.join(dirpath, nm)
+            if not os.path.islink(patched) and os.stat(patched).st_mtime > patched_at:
+                os.utime(patched, (patched_at, patched_at))
 
     # ${CC}, ${CFLAGS} and the like in a recipe's argument lists stand for the lane's tools,
     # ${WRKDIR}, ${WRKSRC} and ${WRKBUILD} for the port's work directories; ${LIBTOOL} for the
