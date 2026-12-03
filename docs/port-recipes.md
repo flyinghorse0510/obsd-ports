@@ -42,7 +42,7 @@ cflags = []
 cppflags = []
 ldflags = []
 libs = []
-env = {}
+env = {}                       # in a value, ${VENDOR_PORT_DIR} is OpenBSD's directory of the port, ${OBSD_GUEST_ARCH} the machine
 
 # Configure options (for build_style = "gnu" or "simple")
 configure_script = "./configure"
@@ -56,12 +56,15 @@ configure_args = [
 
 # In the argument lists of a recipe (configure_args, cmake_args, meson_args, imake_args, make_args,
 # install_args), ${CC}, ${CXX}, ${CPP}, ${AR}, ${RANLIB}, ${LD}, ${NM}, ${STRIP}, ${CFLAGS}, ${CXXFLAGS},
-# ${CPPFLAGS}, ${LDFLAGS} and ${OBSD_GUEST_ARCH} stand for the lane's own; any other ${NAME} is
+# ${CPPFLAGS}, ${LDFLAGS} and ${OBSD_GUEST_ARCH} stand for the lane's own, and ${WRKDIR}, ${WRKSRC},
+# ${WRKBUILD} for the port's work directories; ${LIBTOOL} is the libtool devel/libtool installs,
+# for a port whose own libtool is broken (depend on devel/libtool and pass "LIBTOOL=${LIBTOOL}" in
+# make_args and install_args, as OpenBSD does for every port); any other ${NAME} is
 # passed on as written (so "--prefix=${DESTDIR}/usr/local" reaches a Makefile unchanged).
 
 # Configure options for build_style = "cmake" and "meson" (passed to `cmake -S/-B` and `meson setup`).
-# cmake is told where the base system's zlib is (its header, and a library file with nothing in it,
-# since the base libraries are part of the runtime).
+# cmake is told where the base system's zlib, OpenSSL, expat and curses are (their headers, and a library
+# file with nothing in it, since the base libraries are part of the runtime).
 # meson always builds outside the sources, against a cross file the build tool writes for the lane;
 # it needs `meson` and `ninja` on the host (PATH, or the Xenocara build's virtual environment).
 cmake_args = []
@@ -86,10 +89,19 @@ install_args = []
 # $VENDOR_PORT_DIR, $PREFIX, $CC, $AR, $JOBS exported, and OpenBSD's $BSD_INSTALL_PROGRAM,
 # _SCRIPT, _DATA, _MAN and their _DIR forms; `install` and `strip` on the PATH are the SDK's,
 # and that `install` leaves out an owner or group it is asked for: the stage is the builder's).
+# $STAGE_DIR (and DESTDIR) is a directory of the port's own, laid out like OpenBSD's fake directory;
+# its files move to the lane's stage when the port has finished, so a hook may remove or rename
+# anything under it.  What other ports installed is not there: it is found through the compiler,
+# pkg-config and the build's PATH as usual.
+# A gnu-style port gets OpenBSD's config.guess and config.sub (tools/gnu-config) before configure runs.
 # wrksrc_subdir = "."  makes the unpacked directory itself the source directory (WRKDIST = ${WRKDIR}).
+# wrkbuild_subdir = "build/generic"  builds in that directory of the sources, where its configure is
+# (a port with WRKBUILD = ${WRKSRC}/build/generic).
 # patch_subdir = "icu"  applies OpenBSD's patches there instead of in the source directory:
 # they are written against WRKDIST, which some ports have above WRKSRC (icu/source).
 # Archives: .tar.gz .tgz .tar.bz2 .tar.xz .tar.zst .tar.lz .tar.Z .tar .zip .shar.gz
+# post_extract runs in WRKSRC before the patches (OpenBSD's post-extract and pre-patch); the others after.
+post_extract = []
 pre_configure = []
 post_configure = []
 pre_build = []

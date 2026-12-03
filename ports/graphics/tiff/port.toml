@@ -15,3 +15,8 @@ cmake_args = [
     "-Dtiff-opengl=OFF",
     "-Dtiff-tools=OFF",
 ]
+
+# libtiff's CMake file for a static library names its dependencies as CMake targets that it does not
+# bring along (its own file says "TODO: import dependencies"), so a program that finds TIFF through it
+# stops at "ZLIB::ZLIB ... target was not found".  The libraries are named plainly instead.
+post_install = ['''perl -pi -e 'if (/INTERFACE_LINK_LIBRARIES/) { s/\\\$<LINK_ONLY:([^>]+)>/$1/g; s/ZLIB::ZLIB/z/; s/JPEG::JPEG/jpeg/; s/liblzma::liblzma/lzma/; s/ZSTD::ZSTD/zstd/; s/CMath::CMath/m/ }' $STAGE_DIR/usr/local/lib/cmake/tiff/tiff-targets.cmake''']

@@ -1193,6 +1193,10 @@ def extract_archive(archive_path: pathlib.Path, extract_root: pathlib.Path) -> N
                 tf.extractall(path=extract_root, filter=_archive_member)
         return
 
+    if not re.search(r"\.(gz|bz2|xz|zst|lz|z|7z|rar|cpio|shar|tgz|tbz|txz)$", name):
+        shutil.copy2(archive_path, extract_root / archive_path.name)     # not an archive: a font, a picture, a text
+        return
+
     die(f"unsupported archive format: {archive_path.name}")
 
 
@@ -1545,7 +1549,8 @@ def host_python_shim_dir() -> pathlib.Path:
     (`python3 -I "$PORT_DIR/..."`) never fall back to an older system python3; and whose
     `install` and `strip` are the SDK's, for Makefiles that call them by name (the host's
     strip cannot strip a lane's programs).  That `install` leaves out an owner or group it is
-    asked for (-o root -g bin): the stage belongs to whoever builds."""
+    asked for (-o root -g bin): the stage belongs to whoever builds, and `chown` and `chgrp` there
+    do nothing for the same reason.  Its `uname` answers for the lane's OpenBSD."""
     d = REPO_ROOT / ".cache/sdk/host-python"
     d.mkdir(parents=True, exist_ok=True)
     no_owner = 'for a do\n\tshift\n\tif [ "$skip" ]; then skip=; continue; fi\n' \
@@ -1556,6 +1561,48 @@ def host_python_shim_dir() -> pathlib.Path:
         if not shim.is_file() or shim.read_text(encoding="utf-8") != text:
             shim.write_text(text, encoding="utf-8")
             shim.chmod(0o755)
+    # chown and chgrp do nothing, like that install: a Makefile that hands its files to a user or group
+    # of OpenBSD's (chgrp _nethack36) would stop on the host, which has neither the name nor the right
+    for tool in ("chown", "chgrp"):
+        shim = d / tool
+        if not shim.is_file():
+            shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            shim.chmod(0o755)
+    # A port's own Makefile or configure script that asks which system it builds on is told the
+    # lane's OpenBSD, as on a real build: asked the Mac, it would build for Darwin.
+    uname = d / "uname"
+    text = '''#!/bin/sh
+[ $# -eq 0 ] && set -- -s
+out=
+for a do
+	[ "$a" = -a ] && a=-snrvm
+	for c in $(printf %s "${a#-}" | sed 's/./& /g'); do
+		case $c in
+		s) v=OpenBSD ;; n) v=openbsd ;; r) v=$OPENBSD_VERSION ;; v) v="GENERIC.MP#0" ;;
+		m) v=arm64 ;; p) v=aarch64 ;; *) echo "usage: uname [-amnprsv]" >&2; exit 1 ;;
+		esac
+		out="$out${out:+ }$v"
+	done
+done
+echo "$out"
+'''
+    if not uname.is_file() or uname.read_text(encoding="utf-8") != text:
+        uname.write_text(text, encoding="utf-8")
+        uname.chmod(0o755)
+    # OpenBSD's X11 has a freetype-config program; the lanes' X11 kit has only freetype2.pc, which says the same.
+    ftc = d / "freetype-config"
+    text = '#!/bin/sh\n[ "$1" = --version ] && set -- --modversion\nexec "$PKG_CONFIG" freetype2 "$@"\n'
+    if not ftc.is_file() or ftc.read_text(encoding="utf-8") != text:
+        ftc.write_text(text, encoding="utf-8")
+        ftc.chmod(0o755)
+    # OpenBSD's yacc is Berkeley yacc; the Mac's is bison 2.3, which lays its output out differently.
+    byacc = shutil.which("byacc", path="/opt/homebrew/bin:/usr/local/bin")
+    if byacc:
+        yacc = d / "yacc"
+        text = f'#!/bin/sh\nexec "{byacc}" "$@"\n'
+        if not yacc.is_file() or yacc.read_text(encoding="utf-8") != text:
+            yacc.write_text(text, encoding="utf-8")
+            yacc.chmod(0o755)
     link = d / "python3"
     target = pathlib.Path(sys.executable)
     if not (link.is_symlink() and os.readlink(link) == str(target)):
@@ -1586,6 +1633,9 @@ def make_sdk_env(
     sdk_bin = REPO_ROOT / "sdk/bin"
     guest_arch = "arm64" if pal == "darwin" else "wasm64"
     env = dict(os.environ)
+    # Ports are built in the C locale, as OpenBSD builds them.  Python puts LC_CTYPE=C.UTF-8 into its
+    # own environment, and with that the Mac's awk stops at a Latin-1 line (devel/libtool's ChangeLog).
+    env["LC_ALL"] = "C"
     env["OBSD_PORTS_ROOT"] = str(REPO_ROOT)
     env["LIBOBSDCOMPAT_ROOT"] = str(obsd_root)
     env["OPENBSD_VERSION"] = openbsd_version
@@ -1638,13 +1688,16 @@ def make_sdk_env(
                 dst_cs = cfg_shim_dir / cs.name
                 if dst_cs.is_symlink() or dst_cs.exists():
                     dst_cs.unlink()
-                dst_cs.symlink_to(cs)
+                # Not a link: a script that works out its prefix from where it is (sdl2-config) must be run in place.
+                dst_cs.write_text(f'#!/bin/sh\nexec "{cs}" "$@"\n', encoding="utf-8")
+                dst_cs.chmod(0o755)
             path_parts.append(str(cfg_shim_dir))
     path_parts.append(str(host_python_shim_dir()))
     if platform.system() == "Darwin":
         for extra_host_bin in (
             "/var/tmp/sonvori-xenocara/host-tools/bin",
             "/opt/homebrew/opt/ncurses/bin",
+            "/opt/homebrew/opt/bison/bin",       # GNU bison 3, as OpenBSD's devel/bison; the Mac's own is 2.3
             "/opt/homebrew/bin",
             "/usr/local/bin",
         ):
@@ -1681,6 +1734,19 @@ def make_sdk_env(
     env["HOSTCC"] = host_cc
     if not shutil.which("makeinfo"):
         env.setdefault("MAKEINFO", "true")
+    if os.path.isfile("/opt/homebrew/etc/xml/catalog"):      # where Homebrew's docbook is, for a2x and xmlto
+        env.setdefault("XML_CATALOG_FILES", "/opt/homebrew/etc/xml/catalog")
+    # autoconf macros that staged ports installed (sdl2.m4 and the like), as /usr/local/share/aclocal is on OpenBSD
+    env["ACLOCAL_PATH"] = f"{stage_dir}/usr/local/share/aclocal"
+    # libtool's own macros first from the host's libtoolize, which autoreconf runs for ltmain.sh: the two
+    # are checked to be one version, and devel/libtool puts OpenBSD's (2.4.2) into the stage
+    host_lt = shutil.which("glibtoolize") or shutil.which("libtoolize")
+    host_lt_m4 = pathlib.Path(host_lt).resolve().parent.parent / "share/aclocal" if host_lt else None
+    if host_lt_m4 and (host_lt_m4 / "libtool.m4").is_file():
+        env["ACLOCAL_PATH"] = f"{host_lt_m4}:{env['ACLOCAL_PATH']}"
+    # OpenBSD gives every port a system libtool in LIBTOOL; here it is the one devel/libtool installs
+    if (stage_dir / "usr/local/bin/libtool").is_file():
+        env["LIBTOOL"] = f"{stage_dir}/usr/local/bin/libtool"
 
     base_cf = ["-O2", *recipe.get("cflags", [])]
     base_cxxf = ["-O2", *recipe.get("cxxflags", [])]
@@ -1723,7 +1789,7 @@ def make_sdk_env(
             env.setdefault(k, v)
 
     for k, v in recipe.get("env", {}).items():
-        env[str(k)] = str(v).replace("${OBSD_GUEST_ARCH}", guest_arch)
+        env[str(k)] = str(v).replace("${OBSD_GUEST_ARCH}", guest_arch).replace("${VENDOR_PORT_DIR}", env["VENDOR_PORT_DIR"])
 
     return env
 
@@ -1855,18 +1921,36 @@ def stage_libtool_files(stage_dir: pathlib.Path) -> None:
             la.write_text(fixed, encoding="utf-8")
 
 
-def snapshot_tree(root: pathlib.Path) -> Dict[str, Tuple[int, int]]:
-    snap: Dict[str, Tuple[int, int]] = {}
-    if not root.exists():
-        return snap
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+# The directories OpenBSD's ports framework makes before a port installs (BSD.local.dist), below /usr/local.
+LOCAL_DIRS = ("bin", "sbin", "lib", "lib/pkgconfig", "libexec", "include", "info", "share", "share/doc",
+              "share/examples", "share/misc", "man", *(f"man/{k}{n}" for k in ("man", "cat") for n in "123456789"))
+# What it makes in a port's own install directory besides (bsd.port.mk, _FAKE_TREE_LIST).
+FAKE_DIRS = (*(f"usr/local/{d}" for d in LOCAL_DIRS),
+             *(f"usr/local/{d}" for d in ("include/X11", "lib/X11/app-defaults", "libdata/perl5/site_perl", "share/dict",
+                                          "share/pkgconfig", "share/skel", "share/doc/pkg-readmes")),
+             "etc/firmware", "etc/rc.d", *(f"var/{d}" for d in ("db", "games", "log", "spool", "www")))
+
+
+def move_into_stage(fake_dir: pathlib.Path, stage_dir: pathlib.Path) -> List[str]:
+    """Moves what a port installed in its own directory into the lane's stage; returns the entries."""
+    made = {pathlib.PurePosixPath(d) for d in FAKE_DIRS}
+    made |= {a for d in made for a in d.parents}
+    moved: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(fake_dir):
         dp = pathlib.Path(dirpath)
-        for nm in list(dirnames) + list(filenames):
-            fp = dp / nm
-            rel = fp.relative_to(root).as_posix()
-            st = fp.lstat()
-            snap[rel] = (st.st_mtime_ns, st.st_size)
-    return snap
+        links = [nm for nm in dirnames if (dp / nm).is_symlink()]       # a link to a directory moves like a file
+        rel_dir = pathlib.PurePosixPath(dp.relative_to(fake_dir).as_posix())
+        if rel_dir not in made:                                         # a directory of the port's own, even an empty one
+            (stage_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+            moved.append(rel_dir.as_posix())
+        for nm in filenames + links:
+            if nm == "dir" and rel_dir.name == "info":                      # install-info's index of the info files:
+                continue                                                    # no OpenBSD package has it (pkg_add writes it)
+            dest = stage_dir / rel_dir / nm
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(dp / nm, dest)
+            moved.append((rel_dir / nm).as_posix())
+    return sorted(moved)
 
 
 def _extract_cargo_crates_parallel(
@@ -1933,9 +2017,7 @@ def build_single_port(
 
     stage_dir = lane_dir / "stage"
     stage_dir.mkdir(parents=True, exist_ok=True)
-    # the directories OpenBSD's ports framework makes before a port installs (BSD.local.dist)
-    for sub in ("bin", "sbin", "lib", "lib/pkgconfig", "libexec", "include", "info", "share", "share/doc",
-                "share/examples", "share/misc", "man", *(f"man/man{n}" for n in "123456789")):
+    for sub in LOCAL_DIRS:
         (stage_dir / "usr/local" / sub).mkdir(parents=True, exist_ok=True)
 
     stamps_dir = lane_dir / ".stamps"
@@ -2052,12 +2134,16 @@ def build_single_port(
             continue
         extract_archive(df_path, src_extract_dir)
 
-    wrksrc = detect_wrksrc(src_extract_dir, recipe.get("wrksrc_subdir", ""))
+    wrksrc_subdir = recipe.get("wrksrc_subdir", "")
+    distname = expand_openbsd_expr(vendor_env.get("DISTNAME", ""), vendor_env).strip()
+    if not wrksrc_subdir and distname and (src_extract_dir / distname).is_dir():
+        wrksrc_subdir = distname        # OpenBSD's own default, whatever else the archive has beside it (__MACOSX)
+    wrksrc = detect_wrksrc(src_extract_dir, wrksrc_subdir)
     if recipe.get("separate_build", False) or recipe.get("build_style") == "meson":
         wrkbuild = work_port_dir / "build"
         wrkbuild.mkdir(parents=True, exist_ok=True)
     else:
-        wrkbuild = wrksrc
+        wrkbuild = wrksrc / recipe.get("wrkbuild_subdir", "")      # WRKBUILD = ${WRKSRC}/build/generic
 
     # Place any `DIST_TUPLE` targetdir != "." archives (matching OpenBSD `MODDIST-TUPLE_post-extract`)
     for dt_ar, target_rel in deferred_dt_archives:
@@ -2079,6 +2165,41 @@ def build_single_port(
     if cargo_archives:
         print(f"  [modcargo] extracting {len(cargo_archives)} crate(s) -> {wrksrc / 'modcargo-crates'}...")
         _extract_cargo_crates_parallel(cargo_archives, wrksrc / "modcargo-crates", jobs=jobs)
+
+    env = make_sdk_env(
+        openbsd_version=openbsd_version,
+        backend=backend,
+        pal=pal,
+        sdk=sdk,
+        obsd_root=obsd_root,
+        stage_dir=stage_dir,
+        wrksrc=wrksrc,
+        wrkbuild=wrkbuild,
+        port_dir=port_dir,
+        vendor_port_dir=vendor_port_dir,
+        vendor_env=vendor_env,
+        recipe=recipe,
+        jobs=jobs,
+        x11_dir=x11_dir,
+    )
+    # A port installs into a directory of its own, as into OpenBSD's fake directory, and its files move
+    # to the lane's stage when it has finished.  What it removes or renames while installing is then
+    # its own: in the stage itself, a port's "rm -f $STAGE_DIR/usr/local/lib/*.a" removed every library.
+    fake_dir = work_port_dir / "fake"
+    for sub in FAKE_DIRS:
+        (fake_dir / sub).mkdir(parents=True, exist_ok=True)
+    env["DESTDIR"] = env["STAGE_DIR"] = str(fake_dir)
+    guest_arch = env["OBSD_GUEST_ARCH"]
+    env["WRKDIR"] = str(src_extract_dir)        # where the archives were unpacked (WRKSRC is in it, or is it)
+    dist_subdir = expand_openbsd_expr(vendor_env.get("DIST_SUBDIR", ""), vendor_env).strip().strip("/")
+    env["FULLDISTDIR"] = str(root / ".cache/distfiles" / dist_subdir)       # where the port's source files were fetched
+    # OpenBSD's PORTPATH starts with WRKDIR/bin, where a port puts stand-ins for programs it calls
+    if src_extract_dir != wrksrc:               # not a directory of the sources themselves
+        (src_extract_dir / "bin").mkdir(exist_ok=True)
+        env["PATH"] = f"{src_extract_dir / 'bin'}:{env['PATH']}"
+    # OpenBSD's post-extract and pre-patch: what a port does to its sources before its patches
+    for hook in recipe.get("post_extract", []):
+        run_step(hook, wrksrc, env, f"{port_name}:post-extract")
 
     for crlf_rel in recipe.get("fix_crlf_files", []):
         crlf_path = wrksrc / crlf_rel
@@ -2106,39 +2227,34 @@ def build_single_port(
             apply_patch_dir(vendor_port_dir / "patches", vendor_patch_root, pstrip, skip_patches, f"vendor/{vport}/patches")
         apply_patch_dir(port_dir / local_pdir, wrksrc, pstrip, set(recipe.get("skip_patches", [])), f"ports/{port_name}/{local_pdir}")
 
-    env = make_sdk_env(
-        openbsd_version=openbsd_version,
-        backend=backend,
-        pal=pal,
-        sdk=sdk,
-        obsd_root=obsd_root,
-        stage_dir=stage_dir,
-        wrksrc=wrksrc,
-        wrkbuild=wrkbuild,
-        port_dir=port_dir,
-        vendor_port_dir=vendor_port_dir,
-        vendor_env=vendor_env,
-        recipe=recipe,
-        jobs=jobs,
-        x11_dir=x11_dir,
-    )
-    guest_arch = env["OBSD_GUEST_ARCH"]
-    env["WRKDIR"] = str(src_extract_dir)        # where the archives were unpacked (WRKSRC is in it, or is it)
-    # ${CC}, ${CFLAGS} and the like in a recipe's argument lists stand for the lane's tools;
+    # ${CC}, ${CFLAGS} and the like in a recipe's argument lists stand for the lane's tools,
+    # ${WRKDIR}, ${WRKSRC} and ${WRKBUILD} for the port's work directories; ${LIBTOOL} for the
+    # libtool devel/libtool installs (OpenBSD hands every port its system libtool this way);
     # any other ${NAME} is passed on as written.
     arg_vars = {
         k: env.get(k, "")
-        for k in ("OBSD_GUEST_ARCH", "CC", "CXX", "CPP", "AR", "RANLIB", "LD", "NM", "STRIP", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS")
+        for k in ("OBSD_GUEST_ARCH", "CC", "CXX", "CPP", "AR", "RANLIB", "LD", "NM", "STRIP", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
+                  "WRKDIR", "WRKSRC", "WRKBUILD", "LIBTOOL")
     }
     exp_args = lambda seq: [re.sub(r"\$\{(\w+)\}", lambda m: arg_vars.get(m.group(1), m.group(0)), str(x)) for x in seq]
 
     make_prog = (shutil.which("gmake") or "make") if recipe.get("use_gmake", True) else "make"
-    before_snap = snapshot_tree(stage_dir)
 
     for hook in recipe.get("pre_configure", []):
         run_step(hook, wrksrc, env, f"{port_name}:pre-configure")
 
     style = recipe["build_style"]
+    if style == "gnu" and "autoconf" in expand_openbsd_expr(vendor_env.get("CONFIGURE_STYLE", ""), vendor_env).lower().split():
+        # A patch to configure.ac or a Makefile.am leaves the files made from them looking stale, and
+        # make would make them again with the host's autoconf and automake, which are not the port's.
+        # As OpenBSD does for the ports it runs autoconf on (gnu.port.mk, REORDER_DEPENDENCIES): the
+        # made files become the newer ones.  Not for other ports: devel/libidn2 remakes a Makefile.in
+        # when its configure is newer than its documentation list.
+        made = [wrksrc / "aclocal.m4", *sorted(wrksrc.rglob("Makefile.in")), *sorted(wrksrc.rglob("config.h.in")),
+                wrksrc / "stamp-h.in", wrksrc / "configure"]
+        for f in made:
+            if f.is_file():
+                f.touch()
     custom_script = port_dir / "build.sh"
 
     if style == "script" or (custom_script.is_file() and style == "custom"):
@@ -2248,7 +2364,7 @@ def build_single_port(
                 if not built_bin.is_file():
                     die(f"{port_name}: expected compiled Cargo binary at {built_bin}")
                 run_step(
-                    [install_bin, "-c", "-m", "0755", str(built_bin), str(stage_dir / "usr/local/bin" / bname)],
+                    [install_bin, "-c", "-m", "0755", str(built_bin), str(fake_dir / "usr/local/bin" / bname)],
                     wrkbuild,
                     env,
                     f"{port_name}:cargo-install:{bname}",
@@ -2256,7 +2372,8 @@ def build_single_port(
     else:
         if style in ("gnu", "simple"):
             cfg_rel = recipe.get("configure_script", "./configure")
-            cfg_bin = (wrksrc / cfg_rel).resolve() if not os.path.isabs(cfg_rel) else pathlib.Path(cfg_rel)
+            cfg_dir = wrkbuild if recipe.get("wrkbuild_subdir") else wrksrc
+            cfg_bin = (cfg_dir / cfg_rel).resolve() if not os.path.isabs(cfg_rel) else pathlib.Path(cfg_rel)
             raw_arch = (platform.machine() or "x86_64").lower()
             host_arch = {"arm64": "aarch64", "amd64": "x86_64"}.get(raw_arch, raw_arch)
             cfg_cmd: List[str] = ["sh", str(cfg_bin)]
@@ -2278,6 +2395,16 @@ def build_single_port(
                     ]
                 )
             cfg_cmd.extend(exp_args(recipe.get("configure_args", [])))
+            if style == "gnu":
+                # As OpenBSD does (gnu.port.mk): its own config.guess and config.sub replace the port's,
+                # which may be too old to know the machine.
+                dirs_env = {**vendor_env, "WRKSRC": str(wrksrc), "WRKDIST": str(wrksrc), "WRKDIR": str(src_extract_dir),
+                            "WRKBUILD": str(wrkbuild)}
+                for d in expand_openbsd_expr(vendor_env.get("MODGNU_CONFIG_GUESS_DIRS", "${WRKSRC}"), dirs_env).split():
+                    if os.path.isdir(d):
+                        for f in ("config.guess", "config.sub"):
+                            (pathlib.Path(d) / f).unlink(missing_ok=True)
+                            shutil.copy(REPO_ROOT / "tools/gnu-config" / f, pathlib.Path(d) / f)
             run_step(cfg_cmd, wrkbuild, env, f"{port_name}:configure")
 
         elif style == "cmake":
@@ -2310,6 +2437,12 @@ def build_single_port(
                 f"-DOPENSSL_INCLUDE_DIR={base_inc}",
                 f"-DOPENSSL_CRYPTO_LIBRARY={base_lib}",
                 f"-DOPENSSL_SSL_LIBRARY={base_lib}",
+                f"-DEXPAT_INCLUDE_DIR={base_inc}",
+                f"-DEXPAT_LIBRARY={base_lib}",
+                f"-DCURSES_INCLUDE_PATH={base_inc}",
+                f"-DCURSES_LIBRARY={base_lib}",
+                f"-DCURSES_CURSES_LIBRARY={base_lib}",
+                f"-DCURSES_NCURSES_LIBRARY={base_lib}",
                 *exp_args(recipe.get("cmake_args", [])),
             ]
             run_step(cmake_cmd, wrkbuild, env, f"{port_name}:cmake-configure")
@@ -2403,32 +2536,28 @@ def build_single_port(
                 run_step(icmd, wrkbuild, env, f"{port_name}:install")
         elif style == "cmake":
             inst_env = dict(env)
-            inst_env["DESTDIR"] = str(stage_dir)
+            inst_env["DESTDIR"] = str(fake_dir)
             run_step(["cmake", "--install", str(wrkbuild)], wrkbuild, inst_env, f"{port_name}:cmake-install")
         elif style == "meson":
             inst_env = dict(env)
-            inst_env["DESTDIR"] = str(stage_dir)
+            inst_env["DESTDIR"] = str(fake_dir)
             run_step([meson_bin, "install", "--no-rebuild", "-C", str(wrkbuild)], wrkbuild, inst_env, f"{port_name}:meson-install")
         elif style == "imake":
-            i_cmd = [make_prog, *imake_make_args, f"DESTDIR={stage_dir}", *exp_args(recipe.get("install_args", [])),
+            i_cmd = [make_prog, *imake_make_args, f"DESTDIR={fake_dir}", *exp_args(recipe.get("install_args", [])),
                      *str(recipe.get("install_target", "install install.man")).split()]
             run_step(i_cmd, wrkbuild, env, f"{port_name}:install")
         else:
             inst_target = recipe.get("install_target", "install")
             if inst_target:
                 use_destdir = recipe.get("install_use_destdir", True)
-                dest_args = [f"DESTDIR={stage_dir}"] if use_destdir else [f"PREFIX={stage_dir}/usr/local"]
+                dest_args = [f"DESTDIR={fake_dir}"] if use_destdir else [f"PREFIX={fake_dir}/usr/local"]
                 i_cmd = [make_prog, inst_target, *dest_args, *exp_args(recipe.get("install_args", []))]
                 run_step(i_cmd, wrkbuild, env, f"{port_name}:install")
 
     for hook in recipe.get("post_install", []):
         run_step(hook, wrkbuild, env, f"{port_name}:post-install")
+    installed_files = move_into_stage(fake_dir, stage_dir)
     stage_libtool_files(stage_dir)
-
-    after_snap = snapshot_tree(stage_dir)
-    installed_files = sorted(
-        rel for rel, meta in after_snap.items() if before_snap.get(rel) != meta
-    )
 
     record: Dict[str, Any] = {
         "port": port_name,
